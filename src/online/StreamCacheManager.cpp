@@ -14,6 +14,7 @@
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <QTimer>
+#include <QUrlQuery>
 #include <algorithm>
 #include <chrono>
 
@@ -22,6 +23,8 @@ namespace virela {
 namespace {
 
 constexpr int kMaxRedirects = 5;
+constexpr int kMagicHeaderBytes = 512;
+constexpr int kCacheIndexVersion = 3;
 
 struct ActiveDownloadJob {
     QNetworkReply* reply = nullptr;
@@ -51,6 +54,32 @@ QString normalizeExt(QString ext) {
     if (ext == QStringLiteral("mpeg")) return QStringLiteral("mp3");
     if (ext == QStringLiteral("mp4")) return QStringLiteral("m4a");
     return ext;
+}
+
+QString recognizedAudioExt(const QString& value) {
+    const QString ext = normalizeExt(value);
+    if (ext == QStringLiteral("flac") || ext == QStringLiteral("mp3")
+        || ext == QStringLiteral("m4a") || ext == QStringLiteral("aac")
+        || ext == QStringLiteral("ogg") || ext == QStringLiteral("opus")
+        || ext == QStringLiteral("wav") || ext == QStringLiteral("ape")
+        || ext == QStringLiteral("wv") || ext == QStringLiteral("dsf")
+        || ext == QStringLiteral("dff") || ext == QStringLiteral("webm")) {
+        return ext;
+    }
+    return {};
+}
+
+QString extensionFromContentType(const QString& ct) {
+    if (ct == QStringLiteral("audio/flac") || ct == QStringLiteral("audio/x-flac")) return QStringLiteral("flac");
+    if (ct == QStringLiteral("audio/wav") || ct == QStringLiteral("audio/x-wav")
+        || ct == QStringLiteral("audio/wave")) return QStringLiteral("wav");
+    if (ct == QStringLiteral("audio/mp4") || ct == QStringLiteral("audio/x-m4a")
+        || ct == QStringLiteral("audio/m4a") || ct == QStringLiteral("audio/aac")) return QStringLiteral("m4a");
+    if (ct == QStringLiteral("audio/ogg") || ct == QStringLiteral("application/ogg")) return QStringLiteral("ogg");
+    if (ct == QStringLiteral("audio/opus")) return QStringLiteral("opus");
+    if (ct == QStringLiteral("audio/webm")) return QStringLiteral("webm");
+    if (ct == QStringLiteral("audio/mpeg") || ct == QStringLiteral("audio/mp3")) return QStringLiteral("mp3");
+    return {};
 }
 
 bool parseContentRange(const QByteArray& hdr, int64_t& outStart, int64_t& outEnd, int64_t& outTotal) {
@@ -293,7 +322,7 @@ private:
         }
 
         const QString ct = reply->header(QNetworkRequest::ContentTypeHeader).toString();
-        const QString ext = StreamCacheManager::inferExtension(ct, job.currentUrl);
+        const QString ext = StreamCacheManager::inferExtension(ct, job.currentUrl, session->ext());
         job.expectedTotal = totalSize;
         job.acceptRanges = acceptRanges;
 
@@ -351,7 +380,7 @@ private:
                 const QVariant clVar = reply->header(QNetworkRequest::ContentLengthHeader);
                 const int64_t cl = clVar.isValid() ? clVar.toLongLong() : -1;
                 const QString ct = reply->header(QNetworkRequest::ContentTypeHeader).toString();
-                const QString ext = StreamCacheManager::inferExtension(ct, job.currentUrl);
+                const QString ext = StreamCacheManager::inferExtension(ct, job.currentUrl, session->ext());
                 session->onHeadersReceived(status, cl, false, ext, job.writeCursor, job.generation);
             }
             const QByteArray rem = reply->readAll();
@@ -394,9 +423,7 @@ StreamCacheSession::StreamCacheSession(StreamCacheManager* manager,
     , ext_(normalizeExt(extHint.isEmpty() ? QStringLiteral("mp3") : extHint))
     , file_(partPath_) {
     QDir().mkpath(QFileInfo(partPath_).absolutePath());
-    std::lock_guard<std::mutex> flock(fileMutex_);
     if (!file_.open(QIODevice::ReadWrite | QIODevice::Truncate)) {
-        std::lock_guard<std::mutex> slock(stateMutex_);
         failed_ = true;
         errorString_ = QStringLiteral("Failed to open cache file: ") + partPath_;
     }
@@ -550,6 +577,18 @@ std::pair<int64_t, int64_t> StreamCacheSession::firstMissingGap() const {
     return firstMissingGapLocked();
 }
 
+void StreamCacheSession::applyDetectedExtensionLocked(const QString& detectedExt, bool fromMagic) {
+    if (complete_ || (!fromMagic && extConfirmedByMagic_)) return;
+    const QString norm = normalizeExt(detectedExt);
+    if (norm.isEmpty()) return;
+    if (fromMagic) extConfirmedByMagic_ = true;
+    if (norm != ext_) {
+        ext_ = norm;
+        const QFileInfo fi(finalPath_);
+        finalPath_ = fi.dir().filePath(fi.completeBaseName() + QLatin1Char('.') + ext_);
+    }
+}
+
 void StreamCacheSession::onHeadersReceived(int statusCode,
                                            int64_t totalSize,
                                            bool acceptRanges,
@@ -572,14 +611,7 @@ void StreamCacheSession::onHeadersReceived(int statusCode,
     if (acceptRanges) {
         acceptRanges_ = true;
     }
-    if (!detectedExt.isEmpty() && !complete_) {
-        const QString norm = normalizeExt(detectedExt);
-        if (!norm.isEmpty() && norm != ext_) {
-            ext_ = norm;
-            const QFileInfo fi(finalPath_);
-            finalPath_ = fi.dir().filePath(fi.completeBaseName() + QLatin1Char('.') + ext_);
-        }
-    }
+    applyDetectedExtensionLocked(detectedExt, false);
     currentWriteOffset_ = activeStartOffset;
     activeNetBaseOffset_ = activeStartOffset;
     headersReady_ = true;
@@ -588,6 +620,11 @@ void StreamCacheSession::onHeadersReceived(int statusCode,
 
 void StreamCacheSession::onChunkReceived(int64_t writeOffset, const QByteArray& chunk, quint64 generation) {
     if (chunk.isEmpty() || cancelled_.load(std::memory_order_acquire)) return;
+    const QString magicExt = writeOffset == 0
+        ? StreamCacheManager::detectExtensionFromMagic(chunk.left(kMagicHeaderBytes))
+        : QString();
+    std::lock_guard<std::mutex> slock(stateMutex_);
+    if (generation != netGeneration_) return;
     {
         std::lock_guard<std::mutex> flock(fileMutex_);
         if (!file_.isOpen()) return;
@@ -596,8 +633,9 @@ void StreamCacheSession::onChunkReceived(int64_t writeOffset, const QByteArray& 
         file_.flush();
     }
 
-    std::lock_guard<std::mutex> slock(stateMutex_);
-    if (generation != netGeneration_) return;
+    if (!magicExt.isEmpty()) {
+        applyDetectedExtensionLocked(magicExt, true);
+    }
     mergeRangeLocked(writeOffset, writeOffset + chunk.size());
     currentWriteOffset_ = writeOffset + chunk.size();
     requestedJumpOffset_ = -1;
@@ -611,17 +649,24 @@ bool StreamCacheSession::finalizeIfCompleteLocked(std::unique_lock<std::mutex>& 
     }
 
     const QString part = partPath_;
-    const QString finalP = finalPath_;
     const QString key = cacheKey_;
-    const QString ext = ext_;
     const int64_t sz = totalSize_;
     const bool hasReaders = readerCount_.load(std::memory_order_acquire) > 0;
+    QString ext;
 
     // Close and rename under fileMutex_ before notifying waiters
     {
         std::lock_guard<std::mutex> flock(fileMutex_);
         if (file_.isOpen()) {
             file_.flush();
+            if (!extConfirmedByMagic_ && file_.seek(0)) {
+                const QString magicExt = StreamCacheManager::detectExtensionFromMagic(file_.read(kMagicHeaderBytes));
+                applyDetectedExtensionLocked(magicExt, true);
+            }
+        }
+        const QString finalP = finalPath_;
+        ext = ext_;
+        if (file_.isOpen()) {
             file_.close();
         }
         if (QFileInfo::exists(finalP)) {
@@ -874,26 +919,89 @@ QString StreamCacheManager::makeCacheKey(const QString& source, const QString& r
     return QString::fromLatin1(QCryptographicHash::hash(raw.toUtf8(), QCryptographicHash::Sha1).toHex().left(24));
 }
 
+QString StreamCacheManager::inferExtensionFromUrl(const QUrl& url) {
+    const QString pathExt = recognizedAudioExt(QFileInfo(url.path()).suffix());
+    if (!pathExt.isEmpty()) return pathExt;
+
+    const auto items = QUrlQuery(url).queryItems(QUrl::FullyDecoded);
+    for (const auto& [key, value] : items) {
+        if (key != QStringLiteral("url") && key != QStringLiteral("u") && key != QStringLiteral("target")) continue;
+        const QUrl target(value);
+        if (!target.isValid() || target.host().isEmpty()
+            || (target.scheme() != QStringLiteral("http") && target.scheme() != QStringLiteral("https"))) continue;
+        const QString ext = recognizedAudioExt(QFileInfo(target.path()).suffix());
+        if (!ext.isEmpty()) return ext;
+    }
+    for (const auto& [key, value] : items) {
+        if (key != QStringLiteral("ext") && key != QStringLiteral("format") && key != QStringLiteral("type")) continue;
+        const QString ext = recognizedAudioExt(value);
+        if (!ext.isEmpty()) return ext;
+    }
+    return {};
+}
+
+QString StreamCacheManager::detectExtensionFromMagic(const QByteArray& headerBytes) {
+    if (headerBytes.startsWith("fLaC")) return QStringLiteral("flac");
+    if (headerBytes.startsWith("OggS")) {
+        return QByteArrayView(headerBytes).left(128).contains("OpusHead")
+            ? QStringLiteral("opus") : QStringLiteral("ogg");
+    }
+    if (headerBytes.size() >= 12 && headerBytes.startsWith("RIFF")
+        && QByteArrayView(headerBytes).sliced(8, 4) == "WAVE") return QStringLiteral("wav");
+    if (headerBytes.size() >= 8 && QByteArrayView(headerBytes).sliced(4, 4) == "ftyp") return QStringLiteral("m4a");
+    if (headerBytes.startsWith("MAC ")) return QStringLiteral("ape");
+    if (headerBytes.startsWith("wvpk")) return QStringLiteral("wv");
+    if (headerBytes.startsWith("DSD ")) return QStringLiteral("dsf");
+    if (headerBytes.size() >= 16 && headerBytes.startsWith("FRM8")
+        && QByteArrayView(headerBytes).sliced(12, 4) == "DSD ") return QStringLiteral("dff");
+    if (headerBytes.startsWith("\x1A\x45\xDF\xA3")) return QStringLiteral("webm");
+    if (headerBytes.startsWith("ID3")) {
+        if (headerBytes.size() >= 10) {
+            const auto b6 = static_cast<uint8_t>(headerBytes[6]);
+            const auto b7 = static_cast<uint8_t>(headerBytes[7]);
+            const auto b8 = static_cast<uint8_t>(headerBytes[8]);
+            const auto b9 = static_cast<uint8_t>(headerBytes[9]);
+            if ((b6 | b7 | b8 | b9) < 0x80) {
+                const qsizetype flacOffset = 10 + ((b6 << 21) | (b7 << 14) | (b8 << 7) | b9);
+                if (flacOffset + 4 <= headerBytes.size()
+                    && QByteArrayView(headerBytes).sliced(flacOffset, 4) == "fLaC") return QStringLiteral("flac");
+            }
+        }
+        return QStringLiteral("mp3");
+    }
+    if (headerBytes.size() >= 2 && static_cast<uint8_t>(headerBytes[0]) == 0xFF) {
+        const auto b1 = static_cast<uint8_t>(headerBytes[1]);
+        if ((b1 & 0xE0) == 0xE0) {
+            const int layer = (b1 >> 1) & 0x03;
+            const int mpegVersion = (b1 >> 3) & 0x03;
+            if (layer == 0 && (b1 & 0xF6) == 0xF0) return QStringLiteral("aac");
+            if (mpegVersion != 1 && layer != 0) return QStringLiteral("mp3");
+        }
+    }
+    return {};
+}
+
+QString StreamCacheManager::detectExtensionFromFile(const QString& filePath) {
+    QFile file(filePath);
+    if (!file.open(QIODevice::ReadOnly)) return {};
+    return detectExtensionFromMagic(file.read(kMagicHeaderBytes));
+}
+
 QString StreamCacheManager::inferExtension(const QString& contentType, const QUrl& url, const QString& hint) {
     const QString ct = contentType.section(QLatin1Char(';'), 0, 0).trimmed().toLower();
-    if (ct == QStringLiteral("audio/flac") || ct == QStringLiteral("audio/x-flac")) return QStringLiteral("flac");
-    if (ct == QStringLiteral("audio/mpeg") || ct == QStringLiteral("audio/mp3")) return QStringLiteral("mp3");
-    if (ct == QStringLiteral("audio/mp4") || ct == QStringLiteral("audio/aac")
-        || ct == QStringLiteral("audio/x-m4a")) return QStringLiteral("m4a");
-    if (ct == QStringLiteral("audio/ogg") || ct == QStringLiteral("application/ogg")) return QStringLiteral("ogg");
-    if (ct == QStringLiteral("audio/wav") || ct == QStringLiteral("audio/x-wav")) return QStringLiteral("wav");
-    if (ct == QStringLiteral("audio/webm")) return QStringLiteral("webm");
+    const QString ctExt = extensionFromContentType(ct);
+    const QString mp3 = QStringLiteral("mp3");
+    if (!ctExt.isEmpty() && ctExt != mp3) return ctExt;
 
-    const QString pathExt = normalizeExt(QFileInfo(url.path()).suffix());
-    if (pathExt == QStringLiteral("flac") || pathExt == QStringLiteral("mp3")
-        || pathExt == QStringLiteral("m4a") || pathExt == QStringLiteral("aac")
-        || pathExt == QStringLiteral("ogg") || pathExt == QStringLiteral("wav")
-        || pathExt == QStringLiteral("opus")) {
-        return pathExt;
-    }
+    const QString urlExt = inferExtensionFromUrl(url);
+    if (!urlExt.isEmpty()) return urlExt;
 
-    const QString normHint = normalizeExt(hint);
-    return normHint.isEmpty() ? QStringLiteral("mp3") : normHint;
+    static const QRegularExpression validHint(QStringLiteral("\\A[a-z0-9][a-z0-9_-]*\\z"));
+    const QString hintExt = normalizeExt(hint);
+    const bool hasHint = !hintExt.isEmpty() && validHint.match(hintExt).hasMatch();
+    if (hasHint && hintExt != mp3) return hintExt;
+    if (!ctExt.isEmpty()) return ctExt;
+    return hasHint ? hintExt : mp3;
 }
 
 qint64 StreamCacheManager::maxCacheBytes() const {
@@ -1127,39 +1235,55 @@ void StreamCacheManager::loadIndex() {
         return;
     }
     const QJsonDocument doc = QJsonDocument::fromJson(f.readAll());
+    f.close();
+    if (!doc.isArray() && !doc.isObject()) return;
 
-    auto loadArray = [this](const QJsonArray& arr, bool purgeLegacyMp3) {
-        for (const QJsonValue& val : arr) {
-            if (!val.isObject()) continue;
-            const QJsonObject obj = val.toObject();
-            CacheEntry e;
-            e.key = obj.value(QStringLiteral("key")).toString();
-            e.fileName = obj.value(QStringLiteral("fileName")).toString();
-            e.ext = obj.value(QStringLiteral("ext")).toString();
-            e.sizeBytes = static_cast<qint64>(obj.value(QStringLiteral("sizeBytes")).toDouble());
-            e.lastAccessMs = static_cast<qint64>(obj.value(QStringLiteral("lastAccessMs")).toDouble());
-            if (e.key.isEmpty() || e.fileName.isEmpty()) continue;
+    const QJsonObject root = doc.object();
+    const int indexVersion = doc.isArray() ? 1 : root.value(QStringLiteral("version")).toInt(2);
+    const bool migrate = indexVersion < kCacheIndexVersion;
+    const QJsonArray entries = doc.isArray() ? doc.array() : root.value(QStringLiteral("entries")).toArray();
+    const QDir dir(cacheDir_);
+    for (const QJsonValue& val : entries) {
+        if (!val.isObject()) continue;
+        const QJsonObject obj = val.toObject();
+        CacheEntry e;
+        e.key = obj.value(QStringLiteral("key")).toString();
+        e.fileName = obj.value(QStringLiteral("fileName")).toString();
+        e.ext = obj.value(QStringLiteral("ext")).toString();
+        e.sizeBytes = static_cast<qint64>(obj.value(QStringLiteral("sizeBytes")).toDouble());
+        e.lastAccessMs = static_cast<qint64>(obj.value(QStringLiteral("lastAccessMs")).toDouble());
+        if (e.key.isEmpty() || e.fileName.isEmpty()) continue;
 
-            const QString fp = QDir(cacheDir_).filePath(e.fileName);
-            if (purgeLegacyMp3
-                && (e.ext.compare(QStringLiteral("mp3"), Qt::CaseInsensitive) == 0
-                    || e.fileName.endsWith(QStringLiteral(".mp3"), Qt::CaseInsensitive))) {
+        const QString fp = dir.filePath(e.fileName);
+        if (!QFileInfo::exists(fp)) continue;
+
+        if (migrate) {
+            const QString actualExt = detectExtensionFromFile(fp);
+            if (!actualExt.isEmpty() && actualExt != QStringLiteral("mp3")) {
+                if (e.ext != actualExt || QFileInfo(e.fileName).suffix() != actualExt) {
+                    const QString newName = e.key + QLatin1Char('.') + actualExt;
+                    const QString newPath = dir.filePath(newName);
+                    // A case-only rename must leave the source in place until QFile::rename.
+                    if (fp.compare(newPath, Qt::CaseInsensitive) != 0 && QFileInfo::exists(newPath)) {
+                        QFile::remove(newPath);
+                    }
+                    if (fp != newPath && QFile::rename(fp, newPath)) {
+                        e.fileName = newName;
+                    }
+                    e.ext = actualExt;
+                }
+            } else if (e.ext.compare(QStringLiteral("mp3"), Qt::CaseInsensitive) == 0
+                       || e.fileName.endsWith(QStringLiteral(".mp3"), Qt::CaseInsensitive)) {
+                // Remove stale MP3 entries once so lossless/Hi-Res playback upgrades on next play.
                 QFile::remove(fp);
                 continue;
             }
-            if (QFileInfo::exists(fp)) {
-                entries_.insert(e.key, e);
-            }
         }
-    };
+        entries_.insert(e.key, e);
+    }
 
-    if (doc.isArray()) {
-        // Migrate legacy v1 index (pre-ENABLE_FLAC): remove stale MP3 entries once so
-        // lossless/Hi-Res playback automatically upgrades to FLAC on next play.
-        loadArray(doc.array(), true);
+    if (migrate) {
         saveIndexLocked();
-    } else if (doc.isObject()) {
-        loadArray(doc.object().value(QStringLiteral("entries")).toArray(), false);
     }
 }
 
@@ -1177,7 +1301,7 @@ void StreamCacheManager::saveIndexLocked() const {
         arr.append(obj);
     }
     QJsonObject root;
-    root.insert(QStringLiteral("version"), 2);
+    root.insert(QStringLiteral("version"), kCacheIndexVersion);
     root.insert(QStringLiteral("entries"), arr);
     QSaveFile f(QDir(cacheDir_).filePath(QStringLiteral("index.json")));
     if (f.open(QIODevice::WriteOnly)) {

@@ -23,6 +23,107 @@ namespace {
 constexpr int kDefaultTimeoutMs = 12000;
 constexpr qint64 kMaxCoverBytes = 10 * 1024 * 1024;
 
+QString normalizeCodecTag(QString codec) {
+    codec = codec.trimmed().toLower();
+    if (codec.startsWith(QLatin1Char('.'))) codec.remove(0, 1);
+    if (codec == QStringLiteral("mpeg")) return QStringLiteral("mp3");
+    if (codec == QStringLiteral("mp4")) return QStringLiteral("m4a");
+    return codec;
+}
+
+bool isHiResQuality(const QString& quality) {
+    return quality == QStringLiteral("hires") || quality == QStringLiteral("jymaster")
+        || quality == QStringLiteral("sky");
+}
+
+bool isLosslessQuality(const QString& quality) {
+    return isHiResQuality(quality) || quality == QStringLiteral("lossless") || quality == QStringLiteral("sq");
+}
+
+bool isLosslessCodec(const QString& codec) {
+    return codec == QStringLiteral("flac") || codec == QStringLiteral("wav")
+        || codec == QStringLiteral("ape") || codec == QStringLiteral("wv")
+        || codec == QStringLiteral("alac") || codec == QStringLiteral("dsf")
+        || codec == QStringLiteral("dff");
+}
+
+bool isExplicitLossyCodec(const QString& codec) {
+    return codec == QStringLiteral("mp3") || codec == QStringLiteral("aac")
+        || codec == QStringLiteral("m4a") || codec == QStringLiteral("ogg")
+        || codec == QStringLiteral("opus") || codec == QStringLiteral("webm");
+}
+
+int streamQualityTier(const ResolvedStreamInfo& info) {
+    if (!info.ok || info.streamUrl.isEmpty()) return 0;
+    const bool lossless = isLosslessCodec(info.codecHint);
+    const bool lossy = isExplicitLossyCodec(info.codecHint);
+    if (lossless && (isHiResQuality(info.qualityResolved) || info.bitrateKbps >= 1400)) return 4;
+    if (lossless || (!lossy && info.bitrateKbps >= 700)) return 3;
+    if ((lossy && (info.bitrateKbps >= 256 || info.qualityResolved == QStringLiteral("exhigh")))
+        || (info.codecHint.isEmpty() && info.bitrateKbps == 0)) return 2;
+    return 1;
+}
+
+QString resolvedQualityLevel(const QString& rawLevel, const QString& codec, int brBps) {
+    const QString level = rawLevel.trimmed().toLower();
+    const bool lossy = isExplicitLossyCodec(codec);
+    if (!level.isEmpty() && !(lossy && isLosslessQuality(level))) return level;
+    if (!lossy && brBps >= 1400000) return QStringLiteral("hires");
+    if (!lossy && (isLosslessCodec(codec) || brBps >= 700000)) return QStringLiteral("lossless");
+    return brBps >= 256000 ? QStringLiteral("exhigh") : QStringLiteral("standard");
+}
+
+QJsonValue firstStreamValue(const QJsonValue& value) {
+    if (!value.isArray()) return value;
+    const QJsonArray rows = value.toArray();
+    return rows.isEmpty() ? QJsonValue() : rows.first();
+}
+
+struct MatchCandidate {
+    QString url;
+    QString codecHint;
+    int bitrateKbps = 0;
+    QString level;
+};
+
+QString httpStreamUrl(const QJsonValue& value) {
+    const QString candidate = value.toString().trimmed();
+    const QUrl url(candidate);
+    if (url.isValid() && !url.host().isEmpty()
+        && (url.scheme() == QStringLiteral("http") || url.scheme() == QStringLiteral("https"))) {
+        return candidate;
+    }
+    return {};
+}
+
+MatchCandidate parseMatchCandidate(const QJsonObject& root) {
+    const QJsonValue data = firstStreamValue(root.value(QStringLiteral("data")));
+    const QJsonObject item = data.toObject();
+    const QString dataUrl = httpStreamUrl(data.isObject() ? item.value(QStringLiteral("url")) : data);
+    const QString proxyUrl = httpStreamUrl(root.value(QStringLiteral("proxyUrl")));
+
+    MatchCandidate candidate;
+    candidate.url = proxyUrl.isEmpty() ? dataUrl : proxyUrl;
+    candidate.codecHint = normalizeCodecTag(item.value(QStringLiteral("type")).toString());
+    if (candidate.codecHint.isEmpty()) {
+        candidate.codecHint = normalizeCodecTag(root.value(QStringLiteral("type")).toString());
+    }
+    if (candidate.codecHint.isEmpty()) {
+        candidate.codecHint = StreamCacheManager::inferExtensionFromUrl(QUrl(candidate.url));
+        if (candidate.codecHint.isEmpty() && !proxyUrl.isEmpty()) {
+            candidate.codecHint = StreamCacheManager::inferExtensionFromUrl(QUrl(dataUrl));
+        }
+    }
+    const int brBps = item.value(QStringLiteral("br")).toInt(root.value(QStringLiteral("br")).toInt());
+    candidate.bitrateKbps = std::max(0, brBps / 1000);
+    QString rawLevel = item.value(QStringLiteral("level")).toString().trimmed();
+    if (rawLevel.isEmpty()) rawLevel = root.value(QStringLiteral("level")).toString().trimmed();
+    if (!rawLevel.isEmpty() || !candidate.codecHint.isEmpty() || brBps > 0) {
+        candidate.level = resolvedQualityLevel(rawLevel, candidate.codecHint, brBps);
+    }
+    return candidate;
+}
+
 QString extractJsonMessage(const QByteArray& body) {
     const QJsonDocument doc = QJsonDocument::fromJson(body);
     if (doc.isObject()) {
@@ -233,14 +334,19 @@ int OnlineMusicService::qualityToBitrate(const QString& quality) {
 
 QString OnlineMusicService::formatBadgeForQuality(const QString& qualityOrLevel, const QString& codecHint) {
     const QString q = qualityOrLevel.trimmed().toLower();
-    const QString c = codecHint.trimmed().toUpper();
-    if (q == QStringLiteral("hires") || q == QStringLiteral("jymaster") || q == QStringLiteral("sky")) {
+    const QString codec = normalizeCodecTag(codecHint);
+    const QString c = codec.toUpper();
+    const bool highQuality = q == QStringLiteral("exhigh") || q == QStringLiteral("higher");
+    if (isExplicitLossyCodec(codec)) {
+        return highQuality ? QStringLiteral("HQ 320k") : c;
+    }
+    if (isHiResQuality(q)) {
         return QStringLiteral("Hi-Res");
     }
-    if (q == QStringLiteral("lossless") || q == QStringLiteral("sq") || c == QStringLiteral("FLAC")) {
+    if (isLosslessQuality(q) || isLosslessCodec(codec)) {
         return QStringLiteral("Lossless");
     }
-    if (q == QStringLiteral("exhigh") || q == QStringLiteral("higher")) {
+    if (highQuality) {
         return QStringLiteral("HQ 320k");
     }
     if (q == QStringLiteral("standard")) {
@@ -319,6 +425,14 @@ QVector<TrackInfo> OnlineMusicService::parseNeteaseSongsJson(const QByteArray& j
     return out;
 }
 
+static void readCatalogCover(const QJsonObject& item, const QString& fallbackKey,
+                             QString& coverUrl, QString& fallbackCoverUrl) {
+    coverUrl = item.value(QStringLiteral("picUrl")).toString().trimmed();
+    fallbackCoverUrl = item.value(fallbackKey).toString().trimmed();
+    if (coverUrl.isEmpty()) coverUrl = fallbackCoverUrl;
+    if (fallbackCoverUrl == coverUrl) fallbackCoverUrl.clear();
+}
+
 QVector<OnlineAlbumItem> OnlineMusicService::parseNeteaseAlbumsJson(const QByteArray& jsonBytes, QString* errorOut) {
     QVector<OnlineAlbumItem> out;
     const QJsonDocument doc = QJsonDocument::fromJson(jsonBytes);
@@ -343,8 +457,7 @@ QVector<OnlineAlbumItem> OnlineMusicService::parseNeteaseAlbumsJson(const QByteA
         OnlineAlbumItem item;
         item.id = QString::number(static_cast<qint64>(obj.value(QStringLiteral("id")).toDouble(0)));
         item.name = obj.value(QStringLiteral("name")).toString().trimmed();
-        item.coverUrl = obj.value(QStringLiteral("picUrl")).toString().trimmed();
-        if (item.coverUrl.isEmpty()) item.coverUrl = obj.value(QStringLiteral("blurPicUrl")).toString().trimmed();
+        readCatalogCover(obj, QStringLiteral("blurPicUrl"), item.coverUrl, item.fallbackCoverUrl);
 
         const QJsonObject artistObj = obj.value(QStringLiteral("artist")).toObject();
         if (!artistObj.isEmpty()) {
@@ -392,8 +505,7 @@ QVector<OnlineArtistItem> OnlineMusicService::parseNeteaseArtistsJson(const QByt
         OnlineArtistItem item;
         item.id = QString::number(static_cast<qint64>(obj.value(QStringLiteral("id")).toDouble(0)));
         item.name = obj.value(QStringLiteral("name")).toString().trimmed();
-        item.coverUrl = obj.value(QStringLiteral("picUrl")).toString().trimmed();
-        if (item.coverUrl.isEmpty()) item.coverUrl = obj.value(QStringLiteral("img1v1Url")).toString().trimmed();
+        readCatalogCover(obj, QStringLiteral("img1v1Url"), item.coverUrl, item.fallbackCoverUrl);
         item.albumCount = obj.value(QStringLiteral("albumSize")).toInt(0);
         item.trackCount = obj.value(QStringLiteral("musicSize")).toInt(0);
         item.briefDesc = obj.value(QStringLiteral("briefDesc")).toString().trimmed();
@@ -497,7 +609,7 @@ OnlineAlbumDetail OnlineMusicService::parseNeteaseAlbumDetailJson(const QByteArr
     const QJsonObject al = root.value(QStringLiteral("album")).toObject();
     res.info.id = QString::number(static_cast<qint64>(al.value(QStringLiteral("id")).toDouble(0)));
     res.info.name = al.value(QStringLiteral("name")).toString().trimmed();
-    res.info.coverUrl = al.value(QStringLiteral("picUrl")).toString().trimmed();
+    readCatalogCover(al, QStringLiteral("blurPicUrl"), res.info.coverUrl, res.info.fallbackCoverUrl);
     res.info.artist = al.value(QStringLiteral("artist")).toObject().value(QStringLiteral("name")).toString().trimmed();
     if (res.info.artist.isEmpty()) {
         res.info.artist = joinArtistNames(al.value(QStringLiteral("artists")).toArray(), &res.info.artistId);
@@ -539,8 +651,7 @@ OnlineArtistDetail OnlineMusicService::parseNeteaseArtistDetailJson(const QByteA
     if (!ar.isEmpty()) {
         res.info.id = QString::number(static_cast<qint64>(ar.value(QStringLiteral("id")).toDouble(0)));
         res.info.name = ar.value(QStringLiteral("name")).toString().trimmed();
-        res.info.coverUrl = ar.value(QStringLiteral("picUrl")).toString().trimmed();
-        if (res.info.coverUrl.isEmpty()) res.info.coverUrl = ar.value(QStringLiteral("img1v1Url")).toString().trimmed();
+        readCatalogCover(ar, QStringLiteral("img1v1Url"), res.info.coverUrl, res.info.fallbackCoverUrl);
         res.info.albumCount = ar.value(QStringLiteral("albumSize")).toInt(0);
         res.info.trackCount = ar.value(QStringLiteral("musicSize")).toInt(0);
         res.info.briefDesc = ar.value(QStringLiteral("briefDesc")).toString().trimmed();
@@ -1458,7 +1569,8 @@ ResolvedStreamInfo OnlineMusicService::resolveViaNeteaseBlocking(const ConfigSna
                                                                  const QString& remoteId,
                                                                  const QString& quality,
                                                                  const std::atomic<bool>* abortFlag,
-                                                                 int timeoutMs) {
+                                                                 int timeoutMs,
+                                                                 qint64 expectedDurationMs) {
     ResolvedStreamInfo out;
     if (cfg.neteaseUrl.isEmpty() || !cacheManager_) {
         out.error = QStringLiteral("Netease API URL not configured");
@@ -1510,25 +1622,27 @@ ResolvedStreamInfo OnlineMusicService::resolveViaNeteaseBlocking(const ConfigSna
 
     const QJsonObject item = dataArr.first().toObject();
     const QString urlStr = item.value(QStringLiteral("url")).toString().trimmed();
-    const QString resolvedLevel = item.value(QStringLiteral("level")).toString(level);
-    const QString codecType = item.value(QStringLiteral("type")).toString();
-    const int brBps = item.value(QStringLiteral("br")).toInt(0);
-    const QJsonValue trialVal = item.value(QStringLiteral("freeTrialInfo"));
-    const bool isTrial = trialVal.isObject() && !trialVal.isNull();
-
     if (urlStr.isEmpty()) {
         out.error = QStringLiteral("Track stream URL unavailable (copyright or VIP required)");
         return out;
     }
 
+    QString codecHint = normalizeCodecTag(item.value(QStringLiteral("type")).toString());
+    if (codecHint.isEmpty()) codecHint = StreamCacheManager::inferExtensionFromUrl(QUrl(urlStr));
+    const int brBps = item.value(QStringLiteral("br")).toInt();
+    const QString resolvedLevel = resolvedQualityLevel(item.value(QStringLiteral("level")).toString(), codecHint, brBps);
+    const double itemTimeMs = item.value(QStringLiteral("time")).toDouble(0);
+    const bool shortTrial = expectedDurationMs >= 90000 && itemTimeMs > 0 && itemTimeMs <= 65000
+        && itemTimeMs * 10 < expectedDurationMs * 6.0;
+
     out.ok = true;
     out.streamUrl = urlStr;
     out.backendUsed = QStringLiteral("netease");
     out.qualityResolved = resolvedLevel;
-    out.codecHint = codecType;
+    out.codecHint = codecHint;
     out.bitrateKbps = brBps > 0 ? (brBps / 1000) : 0;
-    out.formatBadge = formatBadgeForQuality(resolvedLevel, codecType);
-    out.isTrial = isTrial;
+    out.formatBadge = formatBadgeForQuality(resolvedLevel, out.codecHint);
+    out.isTrial = item.value(QStringLiteral("freeTrialInfo")).isObject() || shortTrial;
     return out;
 }
 
@@ -1543,80 +1657,56 @@ ResolvedStreamInfo OnlineMusicService::resolveViaNeteaseMatchBlocking(const Conf
         return out;
     }
 
-    auto tryMatchUrl = [&](const QUrl& url, int budgetMs, bool* routeNotFoundOut) -> QString {
-        if (routeNotFoundOut) *routeNotFoundOut = false;
+    bool routeNotFound = false;
+    bool aborted = false;
+    auto tryMatchUrl = [&](const QUrl& url, int budgetMs) -> ResolvedStreamInfo {
         const BlockingHttpResult res = cacheManager_->runBlockingHttpGet(url, cfg.cookie, budgetMs, abortFlag, true);
-        if (res.statusCode == 404 && routeNotFoundOut) {
-            *routeNotFoundOut = true;
-        }
-        if (res.aborted || res.timedOut || !res.ok) {
-            return {};
-        }
+        routeNotFound = res.statusCode == 404;
+        aborted = res.aborted || (abortFlag && abortFlag->load(std::memory_order_acquire));
+        ResolvedStreamInfo result;
+        result.error = aborted ? QStringLiteral("Aborted")
+            : QStringLiteral("No unblocked full stream found via /song/url/match");
+        if (aborted || res.timedOut || !res.ok) return result;
         const QJsonDocument doc = QJsonDocument::fromJson(res.body);
-        if (!doc.isObject()) return {};
+        if (!doc.isObject()) return result;
         const QJsonObject root = doc.object();
-        const int code = root.value(QStringLiteral("code")).toInt(200);
-        if (code != 200) return {};
+        if (root.value(QStringLiteral("code")).toInt(200) != 200) return result;
+        const MatchCandidate candidate = parseMatchCandidate(root);
+        if (candidate.url.isEmpty()) return result;
 
-        auto acceptHttp = [](QString candidate) -> QString {
-            candidate = candidate.trimmed();
-            if (candidate.startsWith(QStringLiteral("http://"), Qt::CaseInsensitive)
-                || candidate.startsWith(QStringLiteral("https://"), Qt::CaseInsensitive)) {
-                return candidate;
-            }
-            return {};
-        };
-
-        const QString proxyUrl = acceptHttp(root.value(QStringLiteral("proxyUrl")).toString());
-        if (!proxyUrl.isEmpty()) return proxyUrl;
-
-        const QJsonValue dataVal = root.value(QStringLiteral("data"));
-        if (dataVal.isString()) {
-            const QString u = acceptHttp(dataVal.toString());
-            if (!u.isEmpty()) return u;
-        } else if (dataVal.isObject()) {
-            const QString u = acceptHttp(dataVal.toObject().value(QStringLiteral("url")).toString());
-            if (!u.isEmpty()) return u;
-        } else if (dataVal.isArray() && !dataVal.toArray().isEmpty()) {
-            const QJsonValue first = dataVal.toArray().first();
-            if (first.isString()) {
-                const QString u = acceptHttp(first.toString());
-                if (!u.isEmpty()) return u;
-            } else if (first.isObject()) {
-                const QString u = acceptHttp(first.toObject().value(QStringLiteral("url")).toString());
-                if (!u.isEmpty()) return u;
-            }
-        }
-        return {};
+        result.ok = true;
+        result.error.clear();
+        result.streamUrl = candidate.url;
+        result.backendUsed = QStringLiteral("netease-match");
+        result.qualityResolved = candidate.level;
+        result.codecHint = candidate.codecHint;
+        result.bitrateKbps = candidate.bitrateKbps;
+        result.formatBadge = formatBadgeForQuality(result.qualityResolved, result.codecHint);
+        return result;
     };
 
-    bool routeNotFound = false;
-    const QUrl fastUrl = buildNeteaseUrl(cfg.neteaseUrl, QStringLiteral("/song/url/match"), {
+    const QUrl unmUrl = buildNeteaseUrl(cfg.neteaseUrl, QStringLiteral("/song/url/match"), {
         {QStringLiteral("id"), remoteId},
         {QStringLiteral("source"), QStringLiteral("unm")}
     });
-    QString resolvedUrl = tryMatchUrl(fastUrl, std::min(timeoutMs, 6500), &routeNotFound);
+    const QUrl generalUrl = buildNeteaseUrl(cfg.neteaseUrl, QStringLiteral("/song/url/match"), {
+        {QStringLiteral("id"), remoteId}
+    });
 
-    if (resolvedUrl.isEmpty() && !routeNotFound && !(abortFlag && abortFlag->load(std::memory_order_acquire))) {
-        const QUrl generalUrl = buildNeteaseUrl(cfg.neteaseUrl, QStringLiteral("/song/url/match"), {
-            {QStringLiteral("id"), remoteId}
-        });
-        resolvedUrl = tryMatchUrl(generalUrl, std::min(timeoutMs, 8000), &routeNotFound);
+    if (isLosslessQuality(quality)) {
+        const auto generalRes = tryMatchUrl(generalUrl, std::min(timeoutMs, 8000));
+        const int generalTier = streamQualityTier(generalRes);
+        if (routeNotFound || aborted
+            || (generalRes.ok && (generalTier >= 3 || !isExplicitLossyCodec(generalRes.codecHint)))) {
+            return generalRes;
+        }
+        const auto unmRes = tryMatchUrl(unmUrl, std::min(timeoutMs, generalRes.ok ? 4000 : 6500));
+        return !generalRes.ok || streamQualityTier(unmRes) > generalTier ? unmRes : generalRes;
     }
 
-    if (resolvedUrl.isEmpty()) {
-        out.error = QStringLiteral("No unblocked full stream found via /song/url/match");
-        return out;
-    }
-
-    out.ok = true;
-    out.streamUrl = resolvedUrl;
-    out.backendUsed = QStringLiteral("netease-match");
-    out.isTrial = false;
-    out.qualityResolved = quality;
-    out.codecHint = StreamCacheManager::inferExtension({}, QUrl(resolvedUrl));
-    out.formatBadge = formatBadgeForQuality(quality, out.codecHint);
-    return out;
+    out = tryMatchUrl(unmUrl, std::min(timeoutMs, 6500));
+    if (out.ok || routeNotFound || aborted) return out;
+    return tryMatchUrl(generalUrl, std::min(timeoutMs, 8000));
 }
 
 ResolvedStreamInfo OnlineMusicService::resolveViaMetingBlocking(const ConfigSnapshot& cfg,
@@ -1639,15 +1729,16 @@ ResolvedStreamInfo OnlineMusicService::resolveViaMetingBlocking(const ConfigSnap
     }
 
     QString resolvedUrl;
+    QJsonObject item;
     if (res.statusCode >= 300 && res.statusCode < 400 && res.redirectLocation.isValid()) {
         resolvedUrl = res.redirectLocation.toString();
     } else if (res.ok) {
         const QByteArray trimmed = res.body.trimmed();
         const QJsonDocument doc = QJsonDocument::fromJson(trimmed);
-        if (doc.isObject()) {
-            resolvedUrl = doc.object().value(QStringLiteral("url")).toString().trimmed();
-        } else if (doc.isArray() && !doc.array().isEmpty() && doc.array().first().isObject()) {
-            resolvedUrl = doc.array().first().toObject().value(QStringLiteral("url")).toString().trimmed();
+        if (doc.isObject() || doc.isArray()) {
+            const QJsonValue value = doc.isObject() ? QJsonValue(doc.object()) : firstStreamValue(doc.array());
+            item = value.toObject();
+            resolvedUrl = (value.isObject() ? item.value(QStringLiteral("url")) : value).toString().trimmed();
         } else if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
             resolvedUrl = QString::fromUtf8(trimmed);
         }
@@ -1663,9 +1754,15 @@ ResolvedStreamInfo OnlineMusicService::resolveViaMetingBlocking(const ConfigSnap
     out.ok = true;
     out.streamUrl = resolvedUrl;
     out.backendUsed = QStringLiteral("meting");
-    out.qualityResolved = quality;
-    out.codecHint = StreamCacheManager::inferExtension({}, QUrl(resolvedUrl));
-    out.formatBadge = formatBadgeForQuality(quality, out.codecHint);
+    out.codecHint = normalizeCodecTag(item.value(QStringLiteral("type")).toString());
+    if (out.codecHint.isEmpty()) out.codecHint = StreamCacheManager::inferExtensionFromUrl(QUrl(resolvedUrl));
+    const int brBps = item.value(QStringLiteral("br")).toInt();
+    const QString rawLevel = item.value(QStringLiteral("level")).toString().trimmed();
+    out.bitrateKbps = std::max(0, brBps / 1000);
+    if (!rawLevel.isEmpty() || !out.codecHint.isEmpty() || brBps > 0) {
+        out.qualityResolved = resolvedQualityLevel(rawLevel, out.codecHint, brBps);
+    }
+    out.formatBadge = formatBadgeForQuality(out.qualityResolved, out.codecHint);
     return out;
 }
 
@@ -1674,7 +1771,11 @@ ResolvedStreamInfo OnlineMusicService::resolveStreamBlocking(const TrackInfo& tr
                                                              const std::atomic<bool>* abortFlag,
                                                              int timeoutMs) {
     const ConfigSnapshot cfg = configSnapshot();
-    const QString quality = qualityOverride.isEmpty() ? cfg.quality : qualityOverride;
+    const QString quality = (qualityOverride.isEmpty() ? cfg.quality : qualityOverride).trimmed().toLower();
+    const bool wantLossless = isLosslessQuality(quality);
+    const auto isAborted = [abortFlag]() {
+        return abortFlag && abortFlag->load(std::memory_order_acquire);
+    };
 
     if (track.remoteId.isEmpty()) {
         ResolvedStreamInfo err;
@@ -1688,13 +1789,15 @@ ResolvedStreamInfo OnlineMusicService::resolveStreamBlocking(const TrackInfo& tr
     if (metingFirst) {
         primary = resolveViaMetingBlocking(cfg, track.remoteId, quality, abortFlag, timeoutMs);
         if (primary.ok) return primary;
-        if (abortFlag && abortFlag->load(std::memory_order_acquire)) return primary;
+        if (isAborted()) return primary;
         if (cfg.autoFallback && !cfg.neteaseUrl.isEmpty()) {
-            auto fb = resolveViaNeteaseBlocking(cfg, track.remoteId, quality, abortFlag, timeoutMs);
-            if (fb.ok && !fb.isTrial) return fb;
-            if (!(abortFlag && abortFlag->load(std::memory_order_acquire)) && cfg.unblockTrialFallback) {
-                auto matchRes = resolveViaNeteaseMatchBlocking(cfg, track.remoteId, quality, abortFlag, timeoutMs);
-                if (matchRes.ok) return matchRes;
+            const auto fb = resolveViaNeteaseBlocking(cfg, track.remoteId, quality, abortFlag, timeoutMs, track.durationMs);
+            const bool hasFullStream = fb.ok && !fb.isTrial;
+            if (hasFullStream && (!wantLossless || streamQualityTier(fb) >= 3)) return fb;
+            if (!isAborted() && cfg.unblockTrialFallback) {
+                const int matchTimeout = hasFullStream ? std::min(timeoutMs, 6000) : timeoutMs;
+                const auto matchRes = resolveViaNeteaseMatchBlocking(cfg, track.remoteId, quality, abortFlag, matchTimeout);
+                if (matchRes.ok && (!hasFullStream || streamQualityTier(matchRes) >= 3)) return matchRes;
             }
             if (fb.ok) return fb;
         }
@@ -1703,22 +1806,34 @@ ResolvedStreamInfo OnlineMusicService::resolveStreamBlocking(const TrackInfo& tr
 
     // Netease first (or Meting-only if Netease URL empty)
     if (!cfg.neteaseUrl.isEmpty()) {
-        primary = resolveViaNeteaseBlocking(cfg, track.remoteId, quality, abortFlag, timeoutMs);
+        primary = resolveViaNeteaseBlocking(cfg, track.remoteId, quality, abortFlag, timeoutMs, track.durationMs);
         if (primary.ok && !primary.isTrial) {
+            if (!wantLossless || streamQualityTier(primary) >= 3 || !cfg.autoFallback || isAborted()) return primary;
+            const auto matchRes = resolveViaNeteaseMatchBlocking(cfg, track.remoteId, quality, abortFlag,
+                                                                std::min(timeoutMs, 6000));
+            if (streamQualityTier(matchRes) >= 3) return matchRes;
+            if (!isAborted() && !cfg.metingUrl.isEmpty()) {
+                const auto metingRes = resolveViaMetingBlocking(cfg, track.remoteId, quality, abortFlag,
+                                                               std::min(timeoutMs, 4500));
+                if (streamQualityTier(metingRes) >= 3) return metingRes;
+            }
             return primary;
         }
-        if (abortFlag && abortFlag->load(std::memory_order_acquire)) {
-            return primary;
-        }
+        if (isAborted()) return primary;
         if (cfg.autoFallback) {
+            ResolvedStreamInfo bestFallback;
             if (cfg.unblockTrialFallback) {
-                auto matchRes = resolveViaNeteaseMatchBlocking(cfg, track.remoteId, quality, abortFlag, timeoutMs);
-                if (matchRes.ok) return matchRes;
+                bestFallback = resolveViaNeteaseMatchBlocking(cfg, track.remoteId, quality, abortFlag, timeoutMs);
+                if (bestFallback.ok && (!wantLossless || streamQualityTier(bestFallback) >= 3 || cfg.metingUrl.isEmpty())) {
+                    return bestFallback;
+                }
             }
-            if (!(abortFlag && abortFlag->load(std::memory_order_acquire)) && !cfg.metingUrl.isEmpty()) {
-                auto metingRes = resolveViaMetingBlocking(cfg, track.remoteId, quality, abortFlag, timeoutMs);
-                if (metingRes.ok) return metingRes;
+            if (!isAborted() && !cfg.metingUrl.isEmpty()) {
+                const int metingTimeout = bestFallback.ok ? std::min(timeoutMs, 4500) : timeoutMs;
+                const auto metingRes = resolveViaMetingBlocking(cfg, track.remoteId, quality, abortFlag, metingTimeout);
+                if (metingRes.ok && streamQualityTier(metingRes) > streamQualityTier(bestFallback)) return metingRes;
             }
+            if (bestFallback.ok) return bestFallback;
         }
         if (primary.ok) {
             return primary;
@@ -1730,8 +1845,8 @@ ResolvedStreamInfo OnlineMusicService::resolveStreamBlocking(const TrackInfo& tr
             };
             const int startIdx = kLevels.indexOf(quality) + 1;
             for (int i = std::max(0, startIdx); i < kLevels.size(); ++i) {
-                if (abortFlag && abortFlag->load(std::memory_order_acquire)) break;
-                auto down = resolveViaNeteaseBlocking(cfg, track.remoteId, kLevels[i], abortFlag, timeoutMs);
+                if (isAborted()) break;
+                auto down = resolveViaNeteaseBlocking(cfg, track.remoteId, kLevels[i], abortFlag, timeoutMs, track.durationMs);
                 if (down.ok) return down;
             }
         }

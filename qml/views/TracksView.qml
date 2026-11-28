@@ -3,7 +3,7 @@ import QtQuick.Layouts
 import QtQuick.Controls
 import Virela.UI
 
-Item {
+FocusScope {
     id: root
 
     required property var controller
@@ -12,12 +12,103 @@ Item {
     property string sectionTitle: qsTr("All Tracks")
     property string sectionKey: "tracks"
     property int activePlaylistId: -1
+    property bool selectingTracks: false
+    property var selectedTrackMap: ({})
+    property int selectedCount: 0
+    readonly property var trackModel: root.lib.tracksModel
+    readonly property int selectableCount: root.sectionKey === "tracks" && root.trackModel.count > 0
+        ? root.trackModel.localTrackIds().length : 0
+    readonly property bool allShownSelected: selectedCount > 0 && selectedCount >= selectableCount
+    readonly property bool showSelectionBar: sectionKey === "tracks" && selectingTracks && trackModel.count > 0
+
+    function toggleTrackSelection(trackId) {
+        if (trackId < 0) return
+        const key = String(trackId)
+        if (selectedTrackMap[key] === true) {
+            delete selectedTrackMap[key]
+            --selectedCount
+        } else {
+            selectedTrackMap[key] = true
+            ++selectedCount
+        }
+        // Notify delegate bindings without copying the whole selection on each click.
+        selectedTrackMapChanged()
+    }
+
+    function selectAllShown() {
+        const ids = trackModel.localTrackIds()
+        const next = {}
+        for (const id of ids) next[String(id)] = true
+        selectedTrackMap = next
+        selectedCount = ids.length
+    }
+
+    function clearSelection() {
+        selectedTrackMap = ({})
+        selectedCount = 0
+    }
+
+    function selectedTrackIdsList() {
+        return Object.keys(selectedTrackMap).map(Number)
+    }
+
+    function pruneSelection() {
+        if (selectedCount === 0) return
+        const next = {}
+        let count = 0
+        for (const id of trackModel.localTrackIds()) {
+            const key = String(id)
+            if (selectedTrackMap[key] === true) {
+                next[key] = true
+                ++count
+            }
+        }
+        selectedTrackMap = next
+        selectedCount = count
+    }
+
+    function toggleAllShown() {
+        if (allShownSelected) clearSelection()
+        else selectAllShown()
+    }
+
+    function exitSelectionMode() {
+        exitSelectionRequested()
+        if (!embedded) selectingTracks = false
+    }
+
+    onSelectingTracksChanged: {
+        if (selectingTracks) forceActiveFocus()
+        else clearSelection()
+    }
+
+    Keys.onEscapePressed: (event) => {
+        event.accepted = root.selectingTracks
+        if (root.selectingTracks) root.exitSelectionMode()
+    }
+    Keys.onShortcutOverride: (event) => {
+        if (root.selectingTracks && event.key === Qt.Key_Escape) event.accepted = true
+    }
+
+    Connections {
+        target: root.trackModel
+        function onModelReset() { root.clearSelection() }
+        function onRowsInserted() { Qt.callLater(root.pruneSelection) }
+        function onRowsRemoved() { Qt.callLater(root.pruneSelection) }
+        function onCountChanged() {
+            if (!root.embedded && root.selectingTracks && root.trackModel.count === 0)
+                root.exitSelectionMode()
+        }
+    }
 
     signal addFolderRequested()
     signal openFilesRequested()
     signal exportPlaylistRequested(int playlistId)
     signal deletePlaylistRequested(int playlistId)
     signal inspectTrack(var trackMap)
+    signal removeTracksRequested(var trackIds, string singleTrackTitle, bool fromSelectionMode)
+    signal clearRecentRequested()
+    signal exitSelectionRequested()
 
     readonly property bool compact: width < 650
     readonly property bool shortWindow: height < 540
@@ -77,14 +168,20 @@ Item {
 
     component StyledMenuItem: MenuItem {
         id: mi
+        property bool available: true
+        property bool destructive: false
+        visible: available
+        enabled: available
         implicitHeight: 32
         implicitWidth: 196
+        height: available ? implicitHeight : 0
 
         contentItem: Text {
             leftPadding: 10
             rightPadding: 10
             text: mi.text
-            color: mi.highlighted ? DesignTokens.accent : DesignTokens.textPrimary
+            color: mi.destructive ? (DesignTokens.isDark ? "#f25565" : "#dc3545")
+                : (mi.highlighted ? DesignTokens.accent : DesignTokens.textPrimary)
             font.family: DesignTokens.fontFamily
             font.pixelSize: 12
             font.weight: mi.highlighted ? Font.DemiBold : Font.Normal
@@ -94,7 +191,60 @@ Item {
 
         background: Rectangle {
             radius: DesignTokens.radiusSm
-            color: mi.highlighted ? DesignTokens.surfaceSelected : "transparent"
+            color: {
+                if (!mi.highlighted) return "transparent"
+                return mi.destructive ? Qt.rgba(0.88, 0.22, 0.30, 0.14) : DesignTokens.surfaceSelected
+            }
+        }
+    }
+
+    component SelectionCheck: Item {
+        id: box
+
+        property bool checked: false
+        property bool mixed: false
+        readonly property bool hovered: checkMa.containsMouse
+        signal clicked()
+
+        implicitWidth: 18
+        implicitHeight: 18
+        Accessible.role: Accessible.CheckBox
+        Accessible.checkable: true
+        Accessible.checked: checked
+        Accessible.onPressAction: if (box.enabled) box.clicked()
+
+        Rectangle {
+            anchors.centerIn: parent
+            width: 18
+            height: 18
+            radius: 6
+            color: box.checked || box.mixed ? DesignTokens.accent
+                : (checkMa.containsMouse ? DesignTokens.surfacePressed : DesignTokens.surfaceInput)
+            border.width: 1
+            border.color: box.checked || box.mixed ? Qt.lighter(DesignTokens.accent, 1.15)
+                : (checkMa.containsMouse ? DesignTokens.borderHover : DesignTokens.borderHighlight)
+            Behavior on color { ColorAnimation { duration: 140 } }
+            Behavior on border.color { ColorAnimation { duration: 140 } }
+
+            IconGlyph {
+                anchors.centerIn: parent
+                name: box.mixed ? "minimize" : "check"
+                size: 11
+                strokeWidth: 2.4
+                color: DesignTokens.playbackInk
+                opacity: box.checked || box.mixed ? 1.0 : 0.0
+                scale: box.checked || box.mixed ? 1.0 : 0.5
+                Behavior on scale { NumberAnimation { duration: 140; easing.type: Easing.OutBack } }
+                Behavior on opacity { NumberAnimation { duration: 120 } }
+            }
+        }
+
+        MouseArea {
+            id: checkMa
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onClicked: box.clicked()
         }
     }
 
@@ -143,7 +293,7 @@ Item {
                         elide: Text.ElideRight
                         text: root.lib.scanning
                             ? qsTr("Scanning library... (%1 / %2)").arg(root.lib.scanProgress).arg(root.lib.scanTotal)
-                            : qsTr("%1 track(s)").arg(root.lib.tracksModel.count)
+                            : qsTr("%1 track(s)").arg(root.trackModel.count)
                         color: root.lib.scanning ? DesignTokens.accent : DesignTokens.textTertiary
                         font.family: DesignTokens.fontFamily
                         font.pixelSize: 11
@@ -156,11 +306,31 @@ Item {
             }
 
             VirelaButton {
-                visible: root.sectionKey !== "tracks" && root.lib.tracksModel.count > 0
+                visible: root.sectionKey !== "tracks" && root.sectionKey !== "recent"
+                    && root.trackModel.count > 0
                 compact: true
                 iconName: "play"
                 text: qsTr("Play All")
                 onClicked: root.lib.playFromTracksModel(0)
+            }
+
+            VirelaButton {
+                visible: root.sectionKey === "recent"
+                enabled: root.trackModel.count > 0
+                compact: true
+                danger: true
+                iconName: "trash"
+                text: qsTr("Clear All")
+                onClicked: root.clearRecentRequested()
+            }
+
+            VirelaButton {
+                visible: !root.embedded && root.sectionKey === "tracks" && root.trackModel.count > 0
+                compact: true
+                accentTinted: root.selectingTracks
+                iconName: root.selectingTracks ? "check" : "list_check"
+                text: root.selectingTracks ? qsTr("Done") : qsTr("Select Tracks")
+                onClicked: root.selectingTracks = !root.selectingTracks
             }
 
             VirelaButton {
@@ -199,10 +369,95 @@ Item {
             }
         }
 
+        Item {
+            Layout.fillWidth: true
+            Layout.preferredHeight: root.showSelectionBar ? 42 : 0
+            visible: Layout.preferredHeight > 1 || root.showSelectionBar
+            clip: true
+
+            Behavior on Layout.preferredHeight {
+                NumberAnimation { duration: 220; easing.type: Easing.OutCubic }
+            }
+
+            Rectangle {
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.leftMargin: 8
+                anchors.rightMargin: 8
+                y: 2
+                height: 38
+                radius: DesignTokens.radiusMd
+                color: DesignTokens.accentSoft
+                border.width: 1
+                border.color: Qt.rgba(DesignTokens.accent.r, DesignTokens.accent.g, DesignTokens.accent.b,
+                                      DesignTokens.isDark ? 0.28 : 0.20)
+                enabled: root.showSelectionBar
+                opacity: root.showSelectionBar ? 1.0 : 0.0
+                Behavior on opacity { NumberAnimation { duration: 170; easing.type: Easing.OutCubic } }
+                transform: Translate {
+                    y: root.showSelectionBar ? 0 : -6
+                    Behavior on y { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
+                }
+
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.leftMargin: 10
+                    anchors.rightMargin: 6
+                    spacing: 6
+
+                    SelectionCheck {
+                        checked: root.allShownSelected
+                        mixed: !checked && root.selectedCount > 0
+                        enabled: root.selectableCount > 0
+                        Accessible.name: selectAllButton.text
+                        onClicked: root.toggleAllShown()
+                    }
+
+                    Text {
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        elide: Text.ElideRight
+                        text: qsTr("Selected %1 / %2").arg(root.selectedCount).arg(root.trackModel.count)
+                        color: DesignTokens.textPrimary
+                        font.family: DesignTokens.fontFamily
+                        font.pixelSize: 12
+                        font.weight: Font.DemiBold
+                        font.features: ({ "tnum": 1 })
+                    }
+
+                    VirelaButton {
+                        id: selectAllButton
+                        compact: true
+                        flat: true
+                        enabled: root.selectableCount > 0
+                        text: root.allShownSelected ? qsTr("Clear Selection") : qsTr("Select All Shown")
+                        onClicked: root.toggleAllShown()
+                    }
+
+                    VirelaButton {
+                        compact: true
+                        danger: true
+                        primary: root.selectedCount > 0
+                        enabled: root.selectedCount > 0
+                        iconName: "trash"
+                        text: qsTr("Remove Selected (%1)").arg(root.selectedCount)
+                        onClicked: root.removeTracksRequested(root.selectedTrackIdsList(), "", true)
+                    }
+
+                    VirelaButton {
+                        compact: true
+                        flat: true
+                        text: qsTr("Cancel")
+                        onClicked: root.exitSelectionMode()
+                    }
+                }
+            }
+        }
+
         // Column Sort Header Bar
         Item {
             id: sortHeader
-            visible: root.lib.tracksModel.count > 0
+            visible: root.trackModel.count > 0
             Layout.fillWidth: true
             Layout.bottomMargin: -6
             implicitHeight: root.compact ? 32 : 38
@@ -282,13 +537,16 @@ Item {
             reuseItems: true
             cacheBuffer: 240
             boundsBehavior: Flickable.StopAtBounds
-            model: root.lib.tracksModel
+            model: root.trackModel
+            displaced: Transition {
+                NumberAnimation { properties: "y"; duration: 190; easing.type: Easing.OutCubic }
+            }
             ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
             delegate: Rectangle {
                 id: row
                 required property int index
-                required property int trackId
+                required property real trackId
                 required property string title
                 required property string artist
                 required property string album
@@ -304,19 +562,23 @@ Item {
                 readonly property bool isCurrent: row.isOnline
                     ? (root.controller.trackIsOnline && root.controller.trackKey === row.trackKey)
                     : (root.controller.trackId >= 0 && root.controller.trackId === row.trackId)
-                readonly property bool rowHovered: rowMa.containsMouse || thumbMa.containsMouse || favMa.containsMouse || infoMa.containsMouse
+                readonly property bool selectable: !row.isOnline && row.trackId >= 0
+                readonly property bool rowHovered: rowMa.containsMouse || thumbMa.containsMouse
+                    || selectionCheck.hovered || favMa.containsMouse || infoMa.containsMouse
+                readonly property bool selected: root.selectingTracks && selectable
+                    && root.selectedTrackMap[String(row.trackId)] === true
                 width: trackList.width
                 height: root.shortWindow ? 38 : 44
                 radius: DesignTokens.radiusSm
-                color: isCurrent
+                color: isCurrent || selected
                     ? DesignTokens.surfaceSelected
                     : (rowHovered ? DesignTokens.surfaceHover : "transparent")
-                border.width: isCurrent ? 1 : 0
+                border.width: isCurrent || selected ? 1 : 0
                 border.color: Qt.rgba(DesignTokens.accent.r, DesignTokens.accent.g, DesignTokens.accent.b, DesignTokens.isDark ? 0.28 : 0.18)
                 Behavior on color { ColorAnimation { duration: 110 } }
 
                 Rectangle {
-                    visible: row.isCurrent
+                    visible: row.isCurrent || row.selected
                     width: 3
                     height: 18
                     radius: 1.5
@@ -336,21 +598,44 @@ Item {
                         Layout.preferredWidth: 27
                         implicitHeight: 18
 
-                        NowPlayingBars {
-                            anchors.verticalCenter: parent.verticalCenter
-                            visible: row.isCurrent
-                            controller: root.controller
-                            size: 14
+                        Item {
+                            anchors.fill: parent
+                            opacity: root.selectingTracks ? 0.0 : 1.0
+                            scale: root.selectingTracks ? 0.72 : 1.0
+                            visible: opacity > 0.01
+                            Behavior on opacity { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
+                            Behavior on scale { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
+
+                            NowPlayingBars {
+                                anchors.verticalCenter: parent.verticalCenter
+                                visible: row.isCurrent
+                                controller: root.controller
+                                size: 14
+                            }
+
+                            Text {
+                                anchors.verticalCenter: parent.verticalCenter
+                                visible: !row.isCurrent
+                                text: String(row.index + 1).padStart(2, "0")
+                                color: DesignTokens.textTertiary
+                                font.family: DesignTokens.fontFamily
+                                font.pixelSize: 11
+                                font.features: ({ "tnum": 1 })
+                            }
                         }
 
-                        Text {
-                            anchors.verticalCenter: parent.verticalCenter
-                            visible: !row.isCurrent
-                            text: String(row.index + 1).padStart(2, "0")
-                            color: DesignTokens.textTertiary
-                            font.family: DesignTokens.fontFamily
-                            font.pixelSize: 11
-                            font.features: ({ "tnum": 1 })
+                        SelectionCheck {
+                            id: selectionCheck
+                            anchors.fill: parent
+                            enabled: root.selectingTracks && row.selectable
+                            opacity: enabled ? 1.0 : 0.0
+                            scale: enabled ? 1.0 : 0.65
+                            visible: opacity > 0.01
+                            checked: row.selected
+                            Accessible.name: row.title
+                            Behavior on opacity { NumberAnimation { duration: 170; easing.type: Easing.OutCubic } }
+                            Behavior on scale { NumberAnimation { duration: 170; easing.type: Easing.OutCubic } }
+                            onClicked: root.toggleTrackSelection(row.trackId)
                         }
                     }
 
@@ -388,7 +673,7 @@ Item {
 
                         Rectangle {
                             anchors.fill: parent
-                            visible: thumbMa.containsMouse
+                            visible: thumbMa.containsMouse && !root.selectingTracks
                             color: thumbImg.visible ? Qt.rgba(0, 0, 0, 0.46) : "transparent"
 
                             IconGlyph {
@@ -406,7 +691,10 @@ Item {
                             hoverEnabled: true
                             cursorShape: Qt.PointingHandCursor
                             onClicked: {
-                                if (row.isCurrent) root.controller.togglePlayPause()
+                                if (root.selectingTracks) {
+                                    if (row.selectable) root.toggleTrackSelection(row.trackId)
+                                }
+                                else if (row.isCurrent) root.controller.togglePlayPause()
                                 else root.lib.playFromTracksModel(row.index)
                             }
                         }
@@ -509,7 +797,9 @@ Item {
                             implicitHeight: 26
                             radius: 8
                             color: favMa.containsMouse ? DesignTokens.surfacePressed : "transparent"
+                            opacity: root.selectingTracks ? 0.28 : 1.0
                             scale: favMa.pressed ? 0.88 : (favMa.containsMouse ? 1.10 : 1.0)
+                            Behavior on opacity { NumberAnimation { duration: 120 } }
                             Behavior on scale { NumberAnimation { duration: 140; easing.type: Easing.OutBack } }
 
                             IconGlyph {
@@ -523,9 +813,10 @@ Item {
                             MouseArea {
                                 id: favMa
                                 anchors.fill: parent
+                                enabled: !root.selectingTracks
                                 hoverEnabled: true
                                 cursorShape: Qt.PointingHandCursor
-                                onClicked: root.lib.toggleTrackFavorite(root.lib.tracksModel.trackMapAt(row.index))
+                                onClicked: root.lib.toggleTrackFavorite(root.trackModel.trackMapAt(row.index))
                             }
                         }
 
@@ -534,7 +825,7 @@ Item {
                             implicitHeight: 26
                             radius: 8
                             color: infoMa.containsMouse ? DesignTokens.surfacePressed : "transparent"
-                            opacity: row.rowHovered ? 1.0 : 0.55
+                            opacity: root.selectingTracks ? 0.28 : (row.rowHovered ? 1.0 : 0.55)
                             Behavior on opacity { NumberAnimation { duration: 120 } }
 
                             IconGlyph {
@@ -546,9 +837,10 @@ Item {
                             MouseArea {
                                 id: infoMa
                                 anchors.fill: parent
+                                enabled: !root.selectingTracks
                                 hoverEnabled: true
                                 cursorShape: Qt.PointingHandCursor
-                                onClicked: root.inspectTrack(root.lib.tracksModel.trackMapAt(row.index))
+                                onClicked: root.inspectTrack(root.trackModel.trackMapAt(row.index))
                             }
                         }
                     }
@@ -560,16 +852,21 @@ Item {
                     anchors.leftMargin: 86
                     anchors.rightMargin: root.actionColumnWidth + 8
                     hoverEnabled: true
-                    acceptedButtons: Qt.LeftButton | Qt.RightButton
                     cursorShape: Qt.PointingHandCursor
-                    onDoubleClicked: root.lib.playFromTracksModel(row.index)
-                    onClicked: (mouse) => {
-                        if (mouse.button === Qt.RightButton) {
-                            trackMenu.targetIndex = row.index
-                            trackMenu.targetTrackId = row.trackId
-                            trackMenu.targetIsFavorite = row.isFavorite
-                            trackMenu.popup()
-                        }
+                    onDoubleClicked: if (!root.selectingTracks) root.lib.playFromTracksModel(row.index)
+                    onClicked: if (root.selectingTracks && row.selectable) root.toggleTrackSelection(row.trackId)
+                }
+
+                MouseArea {
+                    anchors.fill: parent
+                    acceptedButtons: Qt.RightButton
+                    onClicked: {
+                        trackMenu.targetIndex = row.index
+                        trackMenu.targetTrackId = row.trackId
+                        trackMenu.targetTitle = row.title
+                        trackMenu.targetIsFavorite = row.isFavorite
+                        trackMenu.targetIsOnline = row.isOnline
+                        trackMenu.popup()
                     }
                 }
             }
@@ -580,7 +877,7 @@ Item {
                 readonly property bool noSearchMatches: root.sectionKey === "tracks"
                     && root.lib.totalTrackCount > 0 && root.lib.searchQuery.length > 0
                 anchors.centerIn: parent
-                visible: root.lib.tracksModel.count === 0
+                visible: root.trackModel.count === 0
                 width: Math.min(parent.width - 64, 460)
                 height: emptyCol.implicitHeight + 52
                 radius: DesignTokens.radiusXl
@@ -625,8 +922,11 @@ Item {
                         Layout.fillWidth: true
                         horizontalAlignment: Text.AlignHCenter
                         wrapMode: Text.WordWrap
-                        text: emptyLibraryCard.noSearchMatches ? qsTr("Try another keyword in the search bar.")
-                            : qsTr("Add your local music folders to index FLAC, ALAC, WAV, APE, CUE, DSD, and MP3 files, or drag files straight onto this window.")
+                        text: {
+                            if (root.sectionKey === "recent") return qsTr("Tracks you play will appear here.")
+                            if (emptyLibraryCard.noSearchMatches) return qsTr("Try another keyword in the search bar.")
+                            return qsTr("Add your local music folders to index FLAC, ALAC, WAV, APE, CUE, DSD, and MP3 files, or drag files straight onto this window.")
+                        }
                         color: DesignTokens.textSecondary
                         font.family: DesignTokens.fontFamily
                         font.pixelSize: 13
@@ -634,7 +934,7 @@ Item {
                     }
 
                     RowLayout {
-                        visible: !emptyLibraryCard.noSearchMatches
+                        visible: !emptyLibraryCard.noSearchMatches && root.sectionKey !== "recent"
                         Layout.alignment: Qt.AlignHCenter
                         Layout.topMargin: 8
                         spacing: 10
@@ -661,8 +961,12 @@ Item {
     Menu {
         id: trackMenu
         property int targetIndex: -1
-        property int targetTrackId: -1
+        property real targetTrackId: -1
+        property string targetTitle: ""
         property bool targetIsFavorite: false
+        property bool targetIsOnline: false
+        readonly property bool canRemoveFromLibrary: root.sectionKey === "tracks"
+            && !targetIsOnline && targetTrackId >= 0
         padding: 6
 
         background: GlassPanel {
@@ -709,17 +1013,42 @@ Item {
         }
 
         StyledMenuItem {
-            visible: root.sectionKey === "playlist" && root.activePlaylistId >= 0
+            available: root.sectionKey === "playlist" && root.activePlaylistId >= 0
             text: qsTr("Remove from Playlist")
             onTriggered: root.lib.removeTrackFromPlaylist(root.activePlaylistId, trackMenu.targetIndex)
         }
         StyledMenuItem {
             text: trackMenu.targetIsFavorite ? qsTr("Remove from Favorites") : qsTr("Add to Favorites")
-            onTriggered: root.lib.toggleTrackFavorite(root.lib.tracksModel.trackMapAt(trackMenu.targetIndex))
+            onTriggered: root.lib.toggleTrackFavorite(root.trackModel.trackMapAt(trackMenu.targetIndex))
         }
         StyledMenuItem {
             text: qsTr("Track Technical Info")
-            onTriggered: root.inspectTrack(root.lib.tracksModel.trackMapAt(trackMenu.targetIndex))
+            onTriggered: root.inspectTrack(root.trackModel.trackMapAt(trackMenu.targetIndex))
+        }
+        MenuItem {
+            visible: trackMenu.canRemoveFromLibrary
+            enabled: false
+            padding: 0
+            implicitHeight: trackMenu.canRemoveFromLibrary ? 9 : 0
+            height: implicitHeight
+            contentItem: Item {
+                Rectangle {
+                    anchors.verticalCenter: parent.verticalCenter
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.leftMargin: 10
+                    anchors.rightMargin: 10
+                    height: 1
+                    color: DesignTokens.hairlineBorder
+                }
+            }
+            background: Item {}
+        }
+        StyledMenuItem {
+            available: trackMenu.canRemoveFromLibrary
+            destructive: true
+            text: qsTr("Remove from Library")
+            onTriggered: root.removeTracksRequested([trackMenu.targetTrackId], trackMenu.targetTitle, false)
         }
     }
 }

@@ -62,6 +62,7 @@ Window {
     property var miniWindowObj: null
     property bool createPlaylistOpen: false
     property var inspectedTrackMap: null
+    property var confirmDialogConfig: null
     property int exportPlaylistTargetId: -1
 
     // Keep-alive flags so exit animations play smoothly before Loaders free RAM
@@ -69,7 +70,58 @@ Window {
     property bool trackInfoKeepAlive: false
     property var cachedTrackMap: ({})
     property bool createModalKeepAlive: false
+    property bool confirmDialogKeepAlive: false
     property string pendingDialogName: ""
+
+    function openConfirmDialog(cfg) {
+        if (confirmDialogLoader.item) {
+            const properties = confirmDialogLoader.dialogProperties(cfg)
+            for (const name of Object.keys(properties)) confirmDialogLoader.item[name] = properties[name]
+        } else {
+            confirmDialogHost.previousFocus = win.activeFocusItem
+        }
+        confirmDialogConfig = cfg
+        confirmDialogKeepAlive = true
+    }
+
+    function closeConfirmDialog() {
+        confirmDialogConfig = null
+    }
+
+    function confirmTrackRemoval(trackIds, singleTrackTitle, fromSelectionMode) {
+        if (trackIds.length === 0) return
+        const single = trackIds.length === 1
+        openConfirmDialog({
+            title: single ? qsTr("Remove Track?") : qsTr("Remove %1 Track(s)?").arg(trackIds.length),
+            subtitle: qsTr("Local Music · All Tracks"),
+            message: single && singleTrackTitle.length > 0
+                ? qsTr("“%1” will be removed from the library, favorites, and playlists.").arg(singleTrackTitle)
+                : qsTr("Selected tracks will be removed from the library, favorites, and playlists."),
+            confirmText: qsTr("Remove"),
+            confirmIconName: "trash",
+            optionLabel: qsTr("Also move audio files to the Recycle Bin"),
+            optionHint: qsTr("CUE tracks can share audio files and will be kept when this option is selected."),
+            action: (deleteAudioFiles) => {
+                library.removeLocalTracks(trackIds, deleteAudioFiles)
+                if (fromSelectionMode) {
+                    if (localHubLoader.item) localHubLoader.item.exitSelectionMode()
+                    else if (tracksLoader.item) tracksLoader.item.exitSelectionMode()
+                }
+            }
+        })
+    }
+
+    function confirmClearRecent() {
+        openConfirmDialog({
+            title: qsTr("Clear Recently Played?"),
+            subtitle: qsTr("Recently Played"),
+            iconName: "clock",
+            message: qsTr("Clear the playback history for local and online tracks?"),
+            confirmText: qsTr("Clear History"),
+            confirmIconName: "trash",
+            action: () => library.clearRecentlyPlayed()
+        })
+    }
 
     function openAppDialog(name) {
         if (dialogsLoader.item) {
@@ -81,7 +133,7 @@ Window {
     }
 
     function syncTitleBarDragState() {
-        const allowDrag = !win.createPlaylistOpen && win.inspectedTrackMap === null
+        const allowDrag = !win.createPlaylistOpen && win.inspectedTrackMap === null && !win.confirmDialogKeepAlive
         platformBridge.setTitleBarDragEnabled(allowDrag)
     }
 
@@ -383,6 +435,8 @@ Window {
         }
     }
 
+    onConfirmDialogKeepAliveChanged: syncTitleBarDragState()
+
     onEqOpenChanged: {
         if (eqOpen) {
             eqCloseAnim.stop()
@@ -483,12 +537,14 @@ Window {
     Shortcut {
         sequence: "Ctrl+K"
         enabled: win.stageMode !== "immersive" && !win.createPlaylistOpen && win.inspectedTrackMap === null
+            && !win.confirmDialogKeepAlive
         onActivated: titleBar.focusSearch()
     }
 
     Shortcut {
         sequence: "Escape"
-        enabled: titleBar.searchFocused || win.createPlaylistOpen || win.inspectedTrackMap !== null || win.eqOpen || win.stageMode === "immersive"
+        enabled: !win.confirmDialogKeepAlive && (titleBar.searchFocused || win.createPlaylistOpen
+            || win.inspectedTrackMap !== null || win.eqOpen || win.stageMode === "immersive")
         onActivated: {
             if (titleBar.searchFocused) titleBar.clearSearchFocus()
             else if (win.createPlaylistOpen) win.createPlaylistOpen = false
@@ -792,6 +848,10 @@ Window {
                                         win.openSection("local")
                                     }
                                     function onInspectTrack(map) { win.inspectedTrackMap = map }
+                                    function onClearRecentRequested() { win.confirmClearRecent() }
+                                    function onRemoveTracksRequested(ids, title, fromSelectionMode) {
+                                        win.confirmTrackRemoval(ids, title, fromSelectionMode)
+                                    }
                                 }
                             }
 
@@ -829,6 +889,9 @@ Window {
                                     function onAddFolderRequested() { win.openAppDialog("addFolder") }
                                     function onOpenFilesRequested() { win.openAppDialog("openAudio") }
                                     function onInspectTrack(map) { win.inspectedTrackMap = map }
+                                    function onRemoveTracksRequested(ids, title, fromSelectionMode) {
+                                        win.confirmTrackRemoval(ids, title, fromSelectionMode)
+                                    }
                                 }
                             }
 
@@ -1248,11 +1311,89 @@ Window {
                 }
                 Binding { target: trackInfoLoader.item; property: "open"; value: win.inspectedTrackMap !== null; when: trackInfoLoader.item !== null }
                 Binding { target: trackInfoLoader.item; property: "trackMap"; value: win.inspectedTrackMap || win.cachedTrackMap; when: trackInfoLoader.item !== null }
+                Binding {
+                    target: trackInfoLoader.item
+                    property: "currentCoverUrl"
+                    when: trackInfoLoader.item !== null
+                    value: {
+                        const track = win.inspectedTrackMap || win.cachedTrackMap
+                        return track.trackKey && track.trackKey === player.trackKey ? player.trackCoverUrl : ""
+                    }
+                }
                 Connections {
                     target: trackInfoLoader.item
                     function onCloseRequested() { win.inspectedTrackMap = null }
                     function onClosed() {
                         if (win.inspectedTrackMap === null) win.trackInfoKeepAlive = false
+                    }
+                }
+            }
+        }
+
+        Item {
+            id: confirmDialogHost
+            visible: confirmDialogLoader.active
+            anchors.fill: parent
+            z: 46
+
+            property Item previousFocus: null
+
+            Loader {
+                id: confirmDialogLoader
+                anchors.fill: parent
+                active: win.confirmDialogConfig !== null || win.confirmDialogKeepAlive
+
+                function dialogProperties(cfg) {
+                    return {
+                        title: cfg.title || "",
+                        subtitle: cfg.subtitle || "",
+                        message: cfg.message || "",
+                        iconName: cfg.iconName || "trash",
+                        destructive: cfg.destructive !== false,
+                        confirmText: cfg.confirmText || qsTr("Confirm"),
+                        confirmIconName: cfg.confirmIconName || "",
+                        cancelText: cfg.cancelText || qsTr("Cancel"),
+                        optionLabel: cfg.optionLabel || "",
+                        optionHint: cfg.optionHint || "",
+                        optionChecked: false
+                    }
+                }
+
+                onActiveChanged: {
+                    if (active && win.confirmDialogConfig !== null) {
+                        const properties = dialogProperties(win.confirmDialogConfig)
+                        properties.open = true
+                        setSource(Qt.resolvedUrl("components/VirelaConfirmDialog.qml"), properties)
+                    } else if (!active) {
+                        source = ""
+                    }
+                }
+
+                Binding {
+                    target: confirmDialogLoader.item
+                    property: "open"
+                    value: win.confirmDialogConfig !== null
+                    when: confirmDialogLoader.item !== null
+                    restoreMode: Binding.RestoreNone
+                }
+
+                Connections {
+                    target: confirmDialogLoader.item
+                    function onConfirmRequested(optionChecked) {
+                        const cfg = win.confirmDialogConfig
+                        if (!cfg) return
+                        const action = cfg.action
+                        win.closeConfirmDialog()
+                        if (action) action(optionChecked)
+                    }
+                    function onCloseRequested() { win.closeConfirmDialog() }
+                    function onClosed() {
+                        if (win.confirmDialogConfig !== null) return
+                        const previousFocus = confirmDialogHost.previousFocus
+                        confirmDialogHost.previousFocus = null
+                        win.confirmDialogKeepAlive = false
+                        if (previousFocus && previousFocus.visible && previousFocus.enabled)
+                            previousFocus.forceActiveFocus()
                     }
                 }
             }

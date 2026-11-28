@@ -365,6 +365,26 @@ bool generateSyntheticAudio(const QString& outPath,
     return ok;
 }
 
+bool writeCacheIndex(const QDir& dir, int version, const QStringList& fileNames) {
+    QJsonArray entries;
+    for (const QString& name : fileNames) {
+        const QFileInfo file(dir, name);
+        entries.append(QJsonObject{
+            {QStringLiteral("key"), file.completeBaseName()},
+            {QStringLiteral("fileName"), name},
+            {QStringLiteral("ext"), file.suffix()},
+            {QStringLiteral("sizeBytes"), file.size()},
+            {QStringLiteral("lastAccessMs"), 0}
+        });
+    }
+    const QByteArray json = QJsonDocument(QJsonObject{
+        {QStringLiteral("version"), version},
+        {QStringLiteral("entries"), entries}
+    }).toJson();
+    QFile index(dir.filePath(QStringLiteral("index.json")));
+    return index.open(QIODevice::WriteOnly) && index.write(json) == json.size();
+}
+
 QByteArray makeSolidJpeg(const QColor& col, int size = 128) {
     QImage img(size, size, QImage::Format_RGB32);
     img.fill(col);
@@ -599,9 +619,9 @@ private slots:
                 if (type == QStringLiteral("1")) {
                     resp.body = R"({"code":200,"result":{"songs":[{"id":101,"name":"晴天","dt":269000,"ar":[{"id":11,"name":"周杰伦"}],"al":{"id":21,"name":"叶惠美","picUrl":"http://127.0.0.1/c.jpg"},"hr":{"br":999000}}]}})";
                 } else if (type == QStringLiteral("10")) {
-                    resp.body = R"({"code":200,"result":{"albums":[{"id":21,"name":"叶惠美","size":11,"publishTime":1059609600000,"artist":{"id":11,"name":"周杰伦"}}]}})";
+                    resp.body = R"({"code":200,"result":{"albums":[{"id":21,"name":"叶惠美","size":11,"publishTime":1059609600000,"artist":{"id":11,"name":"周杰伦"},"picUrl":"https://example.test/album.jpg","blurPicUrl":"https://example.test/album-fallback.jpg"}]}})";
                 } else if (type == QStringLiteral("100")) {
-                    resp.body = R"({"code":200,"result":{"artists":[{"id":11,"name":"周杰伦","albumSize":15,"musicSize":200}]}})";
+                    resp.body = R"({"code":200,"result":{"artists":[{"id":11,"name":"周杰伦","albumSize":15,"musicSize":200,"picUrl":"https://example.test/artist.jpg","img1v1Url":"https://example.test/artist-fallback.jpg"}]}})";
                 } else if (type == QStringLiteral("1000")) {
                     resp.body = R"({"code":200,"result":{"playlists":[{"id":31,"name":"深夜无损","trackCount":2,"playCount":999,"creator":{"nickname":"Tester"}}]}})";
                 }
@@ -698,6 +718,8 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(alDone, 3000);
         QCOMPARE(albums.size(), 1);
         QCOMPARE(albums.first().name, QStringLiteral("叶惠美"));
+        QCOMPARE(albums.first().coverUrl, QStringLiteral("https://example.test/album.jpg"));
+        QCOMPARE(albums.first().fallbackCoverUrl, QStringLiteral("https://example.test/album-fallback.jpg"));
 
         QVector<OnlineArtistItem> artists;
         bool arDone = false;
@@ -708,6 +730,8 @@ private slots:
         });
         QTRY_VERIFY_WITH_TIMEOUT(arDone, 3000);
         QCOMPARE(artists.size(), 1);
+        QCOMPARE(artists.first().coverUrl, QStringLiteral("https://example.test/artist.jpg"));
+        QCOMPARE(artists.first().fallbackCoverUrl, QStringLiteral("https://example.test/artist-fallback.jpg"));
 
         QVector<OnlinePlaylistItem> playlists;
         bool plDone = false;
@@ -758,6 +782,141 @@ private slots:
         QCOMPARE(r5.streamUrl, QStringLiteral("http://127.0.0.1:9/unblocked.mp3"));
     }
 
+    void losslessResolutionPrefersFlacOverTrialAndUnmMp3() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+
+        enum class MatchResponse { Flac, Empty, Mp3, ProxyFlac };
+        std::atomic<MatchResponse> generalResponse{MatchResponse::Flac};
+        std::atomic<bool> fullNeteaseMp3{false};
+        std::atomic<bool> metingFlac{false};
+        LoopbackHttpServer server([&](const HttpReq& req) {
+            HttpResp resp;
+            if (req.path == QStringLiteral("/song/url") || (req.path == QStringLiteral("/song/url/v1") && fullNeteaseMp3)) {
+                resp.body = req.path == QStringLiteral("/song/url")
+                    ? R"({"code":200,"data":[{"id":482636090,"url":"http://127.0.0.1:9/trial.mp3","type":"mp3","br":128000,"time":45000,"freeTrialInfo":null}]})"
+                    : R"({"code":200,"data":[{"id":482636090,"url":"http://127.0.0.1:9/full.mp3","type":".MPEG","br":128000,"level":"lossless","time":178200,"freeTrialInfo":null}]})";
+            } else if (req.path == QStringLiteral("/song/url/match")) {
+                if (req.query.queryItemValue(QStringLiteral("source")) == QStringLiteral("unm")) {
+                    resp.body = R"({"code":200,"data":"http://127.0.0.1:9/unm.mp3"})";
+                } else {
+                    switch (generalResponse.load()) {
+                    case MatchResponse::Flac:
+                        resp.body = R"({"code":200,"data":"http://127.0.0.1:9/call_of_silence.flac"})";
+                        break;
+                    case MatchResponse::Empty:
+                        resp.body = R"({"code":200,"data":[]})";
+                        break;
+                    case MatchResponse::Mp3:
+                        resp.body = R"({"code":200,"data":{"url":"http://127.0.0.1:9/match.mp3","br":128000,"level":"lossless"}})";
+                        break;
+                    case MatchResponse::ProxyFlac:
+                        resp.body = R"({"code":200,"proxyUrl":"http://127.0.0.1:9/proxy","data":[{"url":"http://127.0.0.1:9/call_of_silence.flac","br":1400000}]})";
+                        break;
+                    }
+                }
+            } else if (req.path == QStringLiteral("/meting") && metingFlac) {
+                resp.body = R"([{"url":"http://127.0.0.1:9/meting","type":".FLAC","br":1000000,"level":"lossless"}])";
+            } else {
+                resp.status = 404;
+            }
+            return resp;
+        });
+        QVERIFY(server.listen());
+
+        AppSettings settings(dir.filePath(QStringLiteral("settings.json")));
+        settings.setOnlineNeteaseApiUrl(server.baseUrl());
+        settings.setOnlineMetingApiUrl(server.baseUrl() + QStringLiteral("/meting"));
+        settings.setOnlineDirectUrlPriority(QStringLiteral("meting"));
+        StreamCacheManager cache(dir.filePath(QStringLiteral("cache")));
+        OnlineMusicService service(&settings, &cache);
+        TrackInfo track;
+        track.source = QStringLiteral("netease");
+        track.remoteId = QStringLiteral("482636090");
+        track.title = QStringLiteral("Call of Silence");
+        track.durationMs = 178200;
+
+        qsizetype checkedRequests = 0;
+        const auto newRequests = [&]() {
+            QStringList paths;
+            const auto requests = server.requests();
+            for (; checkedRequests < requests.size(); ++checkedRequests) {
+                const auto& request = requests.at(checkedRequests);
+                QString path = request.path;
+                if (request.query.hasQueryItem(QStringLiteral("source"))) {
+                    path += QStringLiteral("?source=") + request.query.queryItemValue(QStringLiteral("source"));
+                }
+                paths.append(path);
+            }
+            return paths;
+        };
+        const QString meting = QStringLiteral("/meting");
+        const QString v1 = QStringLiteral("/song/url/v1");
+        const QString legacy = QStringLiteral("/song/url");
+        const QString match = QStringLiteral("/song/url/match");
+        const QString unm = match + QStringLiteral("?source=unm");
+        const QString lossless = QStringLiteral("lossless");
+        const QString standard = QStringLiteral("standard");
+
+        auto result = service.resolveStreamBlocking(track, lossless);
+        QVERIFY(result.ok);
+        QVERIFY(!result.isTrial);
+        QCOMPARE(result.backendUsed, QStringLiteral("netease-match"));
+        QCOMPARE(result.streamUrl, QStringLiteral("http://127.0.0.1:9/call_of_silence.flac"));
+        QCOMPARE(result.codecHint, QStringLiteral("flac"));
+        QCOMPARE(result.formatBadge, QStringLiteral("Lossless"));
+        QCOMPARE(newRequests(), (QStringList{meting, v1, legacy, match}));
+
+        settings.setOnlineDirectUrlPriority(QStringLiteral("netease"));
+        result = service.resolveStreamBlocking(track, standard);
+        QVERIFY(result.ok);
+        QVERIFY(!result.isTrial);
+        QCOMPARE(result.streamUrl, QStringLiteral("http://127.0.0.1:9/unm.mp3"));
+        QCOMPARE(result.codecHint, QStringLiteral("mp3"));
+        QCOMPARE(result.formatBadge, QStringLiteral("MP3"));
+        QCOMPARE(newRequests(), (QStringList{v1, legacy, unm}));
+
+        generalResponse = MatchResponse::Empty;
+        result = service.resolveStreamBlocking(track, lossless);
+        QVERIFY(result.ok);
+        QCOMPARE(result.streamUrl, QStringLiteral("http://127.0.0.1:9/unm.mp3"));
+        QCOMPARE(result.codecHint, QStringLiteral("mp3"));
+        QCOMPARE(result.qualityResolved, standard);
+        QCOMPARE(result.formatBadge, QStringLiteral("MP3"));
+        QCOMPARE(newRequests(), (QStringList{v1, legacy, match, unm, meting}));
+
+        generalResponse = MatchResponse::Flac;
+        fullNeteaseMp3 = true;
+        result = service.resolveStreamBlocking(track, lossless);
+        QVERIFY(result.ok);
+        QCOMPARE(result.streamUrl, QStringLiteral("http://127.0.0.1:9/call_of_silence.flac"));
+        QCOMPARE(result.formatBadge, QStringLiteral("Lossless"));
+        QCOMPARE(newRequests(), (QStringList{v1, match}));
+
+        generalResponse = MatchResponse::ProxyFlac;
+        result = service.resolveStreamBlocking(track, lossless);
+        QVERIFY(result.ok);
+        QCOMPARE(result.streamUrl, QStringLiteral("http://127.0.0.1:9/proxy"));
+        QCOMPARE(result.codecHint, QStringLiteral("flac"));
+        QCOMPARE(result.bitrateKbps, 1400);
+        QCOMPARE(result.formatBadge, QStringLiteral("Hi-Res"));
+        QCOMPARE(newRequests(), (QStringList{v1, match}));
+
+        generalResponse = MatchResponse::Mp3;
+        fullNeteaseMp3 = false;
+        metingFlac = true;
+        result = service.resolveStreamBlocking(track, lossless);
+        QVERIFY(result.ok);
+        QCOMPARE(result.backendUsed, QStringLiteral("meting"));
+        QCOMPARE(result.codecHint, QStringLiteral("flac"));
+        QCOMPARE(result.bitrateKbps, 1000);
+        QCOMPARE(result.formatBadge, QStringLiteral("Lossless"));
+        QCOMPARE(newRequests(), (QStringList{v1, legacy, match, unm, meting}));
+        for (const auto& request : server.requests()) {
+            QCOMPARE(request.query.queryItemValue(QStringLiteral("id")), track.remoteId);
+        }
+    }
+
     void onlineLyricsYrcWithTlyricAndSidecarRoundTrip() {
         const QByteArray lyricJson =
             "{\"code\":200,"
@@ -799,6 +958,106 @@ private slots:
         QCOMPARE(reloaded.lines[0].words.size(), 2);
         QCOMPARE(reloaded.lines[0].translation, QStringLiteral("你好"));
         QCOMPARE(reloaded.lines[1].translation, QStringLiteral("世界"));
+    }
+
+    void streamFormatDetectionAndLyingContentType() {
+        const QUrl flacUrl(QStringLiteral("https://example.test/song.FLAC?type=mp3"));
+        const QUrl streamUrl(QStringLiteral("https://example.test/stream?type=url"));
+        const QUrl proxyUrl(QStringLiteral("https://example.test/proxy?url=https%3A%2F%2Fcdn.test%2Ftrack.WV%3Fx%3D1"));
+        const QUrl nestedProxy(QStringLiteral("https://example.test/proxy?target=https%3A%2F%2Fcdn.test%2Fstream%3Fext%3Dflac"));
+        const QUrl taggedUrl(QStringLiteral("https://example.test/stream?type=song&format=.MP4"));
+        QCOMPARE(StreamCacheManager::inferExtensionFromUrl(flacUrl), QStringLiteral("flac"));
+        QCOMPARE(StreamCacheManager::inferExtensionFromUrl(proxyUrl), QStringLiteral("wv"));
+        QCOMPARE(StreamCacheManager::inferExtensionFromUrl(taggedUrl), QStringLiteral("m4a"));
+        QCOMPARE(StreamCacheManager::inferExtensionFromUrl(QUrl(QStringLiteral("https://example.test/track.MPEG"))),
+                 QStringLiteral("mp3"));
+        QVERIFY(StreamCacheManager::inferExtensionFromUrl(nestedProxy).isEmpty());
+        QVERIFY(StreamCacheManager::inferExtensionFromUrl(streamUrl).isEmpty());
+        QVERIFY(StreamCacheManager::inferExtensionFromUrl(QUrl(QStringLiteral("https://example.test/cover.jpg"))).isEmpty());
+        QVERIFY(StreamCacheManager::inferExtensionFromUrl(QUrl(QStringLiteral("https://example.test/stream?u=ftp://cdn.test/a.flac"))).isEmpty());
+
+        const QString mpeg = QStringLiteral("audio/mpeg");
+        QCOMPARE(StreamCacheManager::inferExtension(mpeg, flacUrl), QStringLiteral("flac"));
+        QCOMPARE(StreamCacheManager::inferExtension(mpeg, streamUrl, QStringLiteral(".FLAC")), QStringLiteral("flac"));
+        QCOMPARE(StreamCacheManager::inferExtension(QStringLiteral(" Audio/OPUS ; charset=binary "), flacUrl),
+                 QStringLiteral("opus"));
+        QCOMPARE(StreamCacheManager::inferExtension(QStringLiteral("audio/aac"), streamUrl), QStringLiteral("m4a"));
+        QCOMPARE(StreamCacheManager::inferExtension(QStringLiteral("application/octet-stream"), streamUrl, QStringLiteral("alac")),
+                 QStringLiteral("alac"));
+        QCOMPARE(StreamCacheManager::inferExtension({}, streamUrl), QStringLiteral("mp3"));
+
+        const auto detect = &StreamCacheManager::detectExtensionFromMagic;
+        QCOMPARE(detect("fLaC"), QStringLiteral("flac"));
+        QCOMPARE(detect("ID3"), QStringLiteral("mp3"));
+        const QByteArray id3WithTag = QByteArray::fromHex("49443304000000000003") + "tag";
+        QCOMPARE(detect(id3WithTag + "fLaC"), QStringLiteral("flac"));
+        QCOMPARE(detect(id3WithTag + "fLa"), QStringLiteral("mp3"));
+        QCOMPARE(detect(QByteArray::fromHex("49443304000080000000") + "fLaC"), QStringLiteral("mp3"));
+        QCOMPARE(detect(QByteArray::fromHex("fffb")), QStringLiteral("mp3"));
+        QCOMPARE(detect(QByteArray::fromHex("fff1")), QStringLiteral("aac"));
+        QVERIFY(detect(QByteArray::fromHex("ffeb")).isEmpty());
+        QCOMPARE(detect("1234ftyp"), QStringLiteral("m4a"));
+        QCOMPARE(detect("RIFF1234WAVE"), QStringLiteral("wav"));
+        QVERIFY(detect("RIFF").isEmpty());
+        QCOMPARE(detect("OggS"), QStringLiteral("ogg"));
+        QCOMPARE(detect("OggS1234OpusHead"), QStringLiteral("opus"));
+        QCOMPARE(detect(QByteArray("OggS") + QByteArray(124, '\0') + "OpusHead"), QStringLiteral("ogg"));
+        QCOMPARE(detect("MAC "), QStringLiteral("ape"));
+        QCOMPARE(detect("wvpk"), QStringLiteral("wv"));
+        QCOMPARE(detect("DSD "), QStringLiteral("dsf"));
+        QCOMPARE(detect("FRM812345678DSD "), QStringLiteral("dff"));
+        QCOMPARE(detect(QByteArray::fromHex("1a45dfa3")), QStringLiteral("webm"));
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString flacPath = dir.filePath(QStringLiteral("source.flac"));
+        QVERIFY(generateSyntheticAudio(flacPath, 520, 44100, 0.8, {QStringLiteral("-c:a"), QStringLiteral("flac")}));
+        QFile flac(flacPath);
+        QVERIFY(flac.open(QIODevice::ReadOnly));
+        const QByteArray flacBytes = flac.readAll();
+        flac.close();
+        QVERIFY(flacBytes.startsWith("fLaC"));
+
+        LoopbackHttpServer server([&](const HttpReq& req) {
+            return serveRangeBytes(req, flacBytes, "audio/mpeg");
+        });
+        QVERIFY(server.listen());
+        StreamCacheManager cache(dir.filePath(QStringLiteral("cache")));
+        const QStringList streamPaths{QStringLiteral("/call_of_silence.flac"), QStringLiteral("/stream?id=482636090")};
+        for (const QString& path : streamPaths) {
+            const QString key = StreamCacheManager::makeCacheKey(QStringLiteral("netease"), path, QStringLiteral("lossless"));
+            const auto session = cache.openOrStartSession(key, QUrl(server.baseUrl() + path));
+            QString cachedFile;
+            QTRY_VERIFY_WITH_TIMEOUT(!(cachedFile = cache.findCompletedCacheFile(key)).isEmpty(), 5000);
+            QVERIFY(session->isComplete());
+            QCOMPARE(session->ext(), QStringLiteral("flac"));
+            QCOMPARE(QFileInfo(cachedFile).fileName(), key + QStringLiteral(".flac"));
+            QCOMPARE(StreamCacheManager::detectExtensionFromFile(cachedFile), QStringLiteral("flac"));
+        }
+
+        const QDir legacyDir(dir.filePath(QStringLiteral("legacy-cache")));
+        QVERIFY(QDir().mkpath(legacyDir.path()));
+        const QString misnamedFlac = QStringLiteral("key_flac.mp3");
+        const QString legacyMp3 = QStringLiteral("key_mp3.mp3");
+        QVERIFY(QFile::copy(flacPath, legacyDir.filePath(misnamedFlac)));
+        QVERIFY(generateSyntheticAudio(legacyDir.filePath(legacyMp3), 520, 44100, 0.8,
+                                       {QStringLiteral("-c:a"), QStringLiteral("libmp3lame")}));
+        QCOMPARE(StreamCacheManager::detectExtensionFromFile(legacyDir.filePath(legacyMp3)), QStringLiteral("mp3"));
+        QVERIFY(writeCacheIndex(legacyDir, 2, {misnamedFlac, legacyMp3}));
+
+        StreamCacheManager migrated(legacyDir.path());
+        QFile index(legacyDir.filePath(QStringLiteral("index.json")));
+        QVERIFY(index.open(QIODevice::ReadOnly));
+        const auto root = QJsonDocument::fromJson(index.readAll()).object();
+        index.close();
+        QCOMPARE(root.value(QStringLiteral("version")).toInt(), 3);
+        const auto entries = root.value(QStringLiteral("entries")).toArray();
+        QCOMPARE(entries.size(), 1);
+        QCOMPARE(entries.first().toObject().value(QStringLiteral("ext")).toString(), QStringLiteral("flac"));
+        QCOMPARE(migrated.findCompletedCacheFile(QStringLiteral("key_flac")), legacyDir.filePath(QStringLiteral("key_flac.flac")));
+        QVERIFY(migrated.findCompletedCacheFile(QStringLiteral("key_mp3")).isEmpty());
+        QVERIFY(!legacyDir.exists(misnamedFlac));
+        QVERIFY(!legacyDir.exists(legacyMp3));
     }
 
     void streamCacheProgressiveSeekLruAndZeroTraffic() {
@@ -1064,6 +1323,70 @@ private slots:
         QCOMPARE(probedMp3.artist, QStringLiteral("Virela Artist"));
         QVERIFY(!FFmpegDecoder::extractEmbeddedCover(dlMp3).isEmpty());
         QCOMPARE(db.totalTrackCount(), 2);
+    }
+
+    void downloadReverifiesMagicBytesWhenCacheFileMisnamed() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+
+        const QString quality = QStringLiteral("lossless");
+        const QString key = StreamCacheManager::makeCacheKey(QStringLiteral("netease"), QStringLiteral("482636090"), quality);
+        const QDir cacheDir(dir.filePath(QStringLiteral("cache")));
+        QVERIFY(QDir().mkpath(cacheDir.path()));
+        const QString misnamedFile = key + QStringLiteral(".mp3");
+        const QString misnamedPath = cacheDir.filePath(misnamedFile);
+        QVERIFY(generateSyntheticAudio(misnamedPath, 520, 44100, 0.8,
+                                       {QStringLiteral("-c:a"), QStringLiteral("flac"),
+                                        QStringLiteral("-f"), QStringLiteral("flac")}));
+        QVERIFY(writeCacheIndex(cacheDir, 3, {misnamedFile}));
+        StreamCacheManager cache(cacheDir.path());
+        QCOMPARE(cache.findCompletedCacheFile(key), misnamedPath);
+
+        const QByteArray coverJpeg = makeSolidJpeg(QColor(240, 72, 110), 160);
+        QVERIFY(!coverJpeg.isEmpty());
+        LoopbackHttpServer server([&](const HttpReq& req) {
+            HttpResp resp;
+            if (req.path == QStringLiteral("/cloudsearch")) {
+                resp.body = QStringLiteral(
+                    "{\"code\":200,\"result\":{\"songs\":[{\"id\":482636090,\"name\":\"Call of Silence\",\"dt\":800,"
+                    "\"ar\":[{\"name\":\"Test Artist\"}],\"al\":{\"name\":\"Test Album\",\"picUrl\":\"http://%1/cover.jpg\"}}]}}")
+                    .arg(req.headers.value(QStringLiteral("host"))).toUtf8();
+            } else if (req.path == QStringLiteral("/cover.jpg")) {
+                resp.contentType = "image/jpeg";
+                resp.body = coverJpeg;
+            } else if (req.path == QStringLiteral("/lyric/new")) {
+                resp.body = R"({"code":200,"lrc":{"lyric":"[00:00.00]Test line"}})";
+            } else {
+                resp.status = 404;
+            }
+            return resp;
+        });
+        QVERIFY(server.listen());
+
+        AppSettings settings(dir.filePath(QStringLiteral("settings.json")));
+        settings.setOnlineNeteaseApiUrl(server.baseUrl());
+        settings.setOnlineAudioQuality(quality);
+        const QDir downloads(dir.filePath(QStringLiteral("downloads")));
+        settings.setOnlineDownloadDir(downloads.path());
+        OnlineMusicService service(&settings, &cache);
+        OnlineMusicController controller(&service, &cache, &settings, nullptr, nullptr, nullptr, nullptr);
+        controller.search(QStringLiteral("Call of Silence"), QStringLiteral("songs"));
+        QTRY_COMPARE_WITH_TIMEOUT(controller.songsModel()->property("count").toInt(), 1, 3000);
+        controller.downloadSongAt(0);
+        QTRY_COMPARE_WITH_TIMEOUT(controller.activeDownloadCount(), 0, 5000);
+        QCOMPARE(controller.downloadTasks().size(), 1);
+        QCOMPARE(controller.downloadTasks().first().toMap().value(QStringLiteral("status")).toString(), QStringLiteral("done"));
+
+        const QString outputPath = downloads.filePath(QStringLiteral("Test Artist - Call of Silence.flac"));
+        QVERIFY(QFileInfo::exists(outputPath));
+        QVERIFY(!downloads.exists(QStringLiteral("Test Artist - Call of Silence.mp3")));
+        TrackInfo probed;
+        QVERIFY(FFmpegDecoder::probeFile(outputPath, probed));
+        QCOMPARE(probed.title, QStringLiteral("Call of Silence"));
+        QCOMPARE(probed.artist, QStringLiteral("Test Artist"));
+        QCOMPARE(probed.album, QStringLiteral("Test Album"));
+        QCOMPARE(FFmpegDecoder::extractEmbeddedCover(outputPath), coverJpeg);
+        QCOMPARE(server.requestCount(QStringLiteral("/song/url")), 0);
     }
 
     void playbackEngineOnlineQueueStoresRemoteIdOnly() {

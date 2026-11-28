@@ -13,6 +13,18 @@
     <message><source>All Tracks</source><translation>全部歌曲</translation></message>
     <message><source>Favorites</source><translation>我喜欢</translation></message>
     <message><source>Recently Played</source><translation>最近播放</translation></message>
+    <message><source>Local Music · All Tracks</source><translation>本地音乐 · 全部歌曲</translation></message>
+    <message><source>Remove Track?</source><translation>删除曲目？</translation></message>
+    <message><source>Remove %1 Track(s)?</source><translation>删除 %1 首歌曲？</translation></message>
+    <message><source>“%1” will be removed from the library, favorites, and playlists.</source><translation>“%1”将从曲库、收藏和歌单中移除。</translation></message>
+    <message><source>Selected tracks will be removed from the library, favorites, and playlists.</source><translation>所选歌曲将从曲库、收藏和歌单中移除。</translation></message>
+    <message><source>Remove</source><translation>确认删除</translation></message>
+    <message><source>Also move audio files to the Recycle Bin</source><translation>同时将本地音频文件移到回收站</translation></message>
+    <message><source>CUE tracks can share audio files and will be kept when this option is selected.</source><translation>CUE 曲目可能共用同一音频文件。勾选此项时会保留这些曲目。</translation></message>
+    <message><source>Clear Recently Played?</source><translation>清空最近播放？</translation></message>
+    <message><source>Clear the playback history for local and online tracks?</source><translation>清空本地和在线歌曲的最近播放记录？</translation></message>
+    <message><source>Clear History</source><translation>清空记录</translation></message>
+    <message><source>Confirm</source><translation>确认</translation></message>
     <message><source>New Playlist</source><translation>新建歌单</translation></message>
     <message><source>Playlist name...</source><translation>输入歌单名称…</translation></message>
     <message><source>Enter playlist name...</source><translation>输入歌单名称…</translation></message>
@@ -83,6 +95,8 @@
 <context>
     <name>LocalMusicHubView</name>
     <message><source>Local Music</source><translation>本地音乐</translation></message>
+    <message><source>Select Tracks</source><translation>选择歌曲</translation></message>
+    <message><source>Done</source><translation>完成</translation></message>
     <message><source>Scanning... (%1 / %2)</source><translation>正在扫描… (%1 / %2)</translation></message>
     <message><source>%1 track(s)</source><translation>共 %1 首曲目</translation></message>
     <message><source>Filter: %1</source><translation>筛选：%1</translation></message>
@@ -160,7 +174,22 @@ Drop audio files anywhere to start listening</source><translation>播放队列�
 拖入本地音频文件即可开始聆听</translation></message>
 </context>
 <context>
+    <name>VirelaConfirmDialog</name>
+    <message><source>Confirm</source><translation>确认</translation></message>
+    <message><source>Cancel</source><translation>取消</translation></message>
+</context>
+<context>
     <name>TracksView</name>
+    <message><source>Tracks you play will appear here.</source><translation>播放过的歌曲会显示在这里。</translation></message>
+    <message><source>Cancel</source><translation>取消</translation></message>
+    <message><source>Clear All</source><translation>全部清空</translation></message>
+    <message><source>Select All Shown</source><translation>全选当前列表</translation></message>
+    <message><source>Clear Selection</source><translation>清空选择</translation></message>
+    <message><source>Selected %1 / %2</source><translation>已选 %1 / %2 首</translation></message>
+    <message><source>Remove Selected (%1)</source><translation>删除所选（%1）</translation></message>
+    <message><source>Select Tracks</source><translation>选择歌曲</translation></message>
+    <message><source>Done</source><translation>完成</translation></message>
+    <message><source>Remove from Library</source><translation>从曲库删除</translation></message>
     <message><source>No matching tracks</source><translation>没有匹配的曲目</translation></message>
     <message><source>Try another keyword in the search bar.</source><translation>请在搜索框中尝试其他关键词。</translation></message>
     <message><source>Add to Favorites</source><translation>收藏曲目</translation></message>
@@ -427,6 +456,11 @@ Drop audio files anywhere to start listening</source><translation>播放队列�
 </context>
 <context>
     <name>virela::LibraryController</name>
+    <message><source>Could not clear recent playback history.</source><translation>无法清空最近播放记录。</translation></message>
+    <message><source>Cleared recent playback history.</source><translation>已清空最近播放记录。</translation></message>
+    <message><source>Could not update the local library.</source><translation>无法更新本地曲库。</translation></message>
+    <message><source>Removed %1 track(s). Kept %2 because their audio could not be moved to the Recycle Bin.</source><translation>已删除 %1 首。另有 %2 首因音频无法移到回收站而保留。</translation></message>
+    <message><source>Removed %1 track(s) from the library.</source><translation>已从曲库删除 %1 首。</translation></message>
     <message><source>Library updated: %1 track(s) indexed</source><translation>曲库已更新：共索引 %1 首曲目</translation></message>
     <message><source>Added to playlist</source><translation>已添加到歌单</translation></message>
     <message><source>No entries found in playlist file.</source><translation>歌单文件中未找到有效曲目。</translation></message>

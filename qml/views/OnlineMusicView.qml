@@ -26,6 +26,24 @@ Item {
     readonly property int carouselCardWidth: width >= 1560 ? 184 : (width >= 1120 ? 168 : 152)
     readonly property int searchCardBaseWidth: width >= 1900 ? 222 : (width >= 1560 ? 208 : (width >= 1120 ? 194 : 178))
     readonly property int cardCoverPx: Math.min(320, Math.round(200 * _dpr))
+
+    component CatalogCover: Image {
+        required property var coverUrls
+        readonly property var candidates: Array.from(coverUrls).filter((url, index, urls) => url && urls.indexOf(url) === index)
+        property int candidateIndex: 0
+        onCandidatesChanged: candidateIndex = 0
+
+        source: candidates[candidateIndex] || ""
+        sourceSize: Qt.size(root.cardCoverPx, root.cardCoverPx)
+        fillMode: Image.PreserveAspectCrop
+        asynchronous: true
+        visible: status === Image.Ready
+        onStatusChanged: {
+            if (status === Image.Error && candidateIndex + 1 < candidates.length)
+                ++candidateIndex
+        }
+    }
+
     readonly property bool isDiscoverHome: !root.onlineCtrl.inDetail && root.onlineCtrl.searchQuery.trim().length === 0
     readonly property bool isSearchView: !root.onlineCtrl.inDetail && root.onlineCtrl.searchQuery.trim().length > 0
     readonly property bool hasDiscoverOnlineContent: root.neteaseConfigured
@@ -1379,6 +1397,7 @@ Item {
                     required property string name
                     required property string artist
                     required property string coverUrl
+                    required property string fallbackCoverUrl
                     required property int year
 
                     width: albumGrid.cellWidth
@@ -1409,15 +1428,10 @@ Item {
                                 color: DesignTokens.surfaceInput
                                 clip: true
 
-                                Image {
+                                CatalogCover {
                                     id: alImg
                                     anchors.fill: parent
-                                    source: alCard.coverUrl
-                                    sourceSize: Qt.size(root.cardCoverPx, root.cardCoverPx)
-                                    fillMode: Image.PreserveAspectCrop
-                                    asynchronous: true
-                                    cache: false
-                                    visible: status === Image.Ready
+                                    coverUrls: [alCard.coverUrl, alCard.fallbackCoverUrl]
                                 }
                                 IconGlyph {
                                     anchors.centerIn: parent
@@ -1452,7 +1466,8 @@ Item {
                             anchors.fill: parent
                             hoverEnabled: true
                             cursorShape: Qt.PointingHandCursor
-                            onClicked: root.onlineCtrl.openAlbum(alCard.albumId, alCard.name, alCard.artist, alCard.coverUrl)
+                            onClicked: root.onlineCtrl.openAlbum(
+                                alCard.albumId, alCard.name, alCard.artist, alCard.coverUrl, alCard.fallbackCoverUrl)
                         }
                     }
                 }
@@ -1477,6 +1492,7 @@ Item {
                     required property string artistId
                     required property string name
                     required property string coverUrl
+                    required property string fallbackCoverUrl
                     required property int albumCount
                     required property int trackCount
 
@@ -1503,15 +1519,10 @@ Item {
                                 color: DesignTokens.surfaceInput
                                 clip: true
 
-                                Image {
+                                CatalogCover {
                                     id: arImg
                                     anchors.fill: parent
-                                    source: arCard.coverUrl
-                                    sourceSize: Qt.size(root.cardCoverPx, root.cardCoverPx)
-                                    fillMode: Image.PreserveAspectCrop
-                                    asynchronous: true
-                                    cache: false
-                                    visible: status === Image.Ready
+                                    coverUrls: [arCard.coverUrl, arCard.fallbackCoverUrl]
                                 }
                                 IconGlyph {
                                     anchors.centerIn: parent
@@ -1548,7 +1559,8 @@ Item {
                             anchors.fill: parent
                             hoverEnabled: true
                             cursorShape: Qt.PointingHandCursor
-                            onClicked: root.onlineCtrl.openArtist(arCard.artistId, arCard.name, arCard.coverUrl)
+                            onClicked: root.onlineCtrl.openArtist(
+                                arCard.artistId, arCard.name, arCard.coverUrl, arCard.fallbackCoverUrl)
                         }
                     }
                 }
@@ -1817,15 +1829,10 @@ Item {
                             z: -1
                         }
 
-                        Image {
+                        CatalogCover {
                             id: detailHeroImg
                             anchors.fill: parent
-                            source: root.onlineCtrl.detailCoverUrl
-                            sourceSize: Qt.size(root.cardCoverPx, root.cardCoverPx)
-                            fillMode: Image.PreserveAspectCrop
-                            asynchronous: true
-                            cache: false
-                            visible: status === Image.Ready
+                            coverUrls: root.onlineCtrl.detailCoverSources
                         }
                         IconGlyph {
                             anchors.centerIn: parent

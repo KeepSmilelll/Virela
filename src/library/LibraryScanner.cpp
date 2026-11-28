@@ -121,7 +121,7 @@ int LibraryScanner::runScanWork(const QStringList& folders, bool forceRefresh) {
 
     auto flushBatch = [&]() {
         if (!batch.isEmpty()) {
-            db_->upsertTracksBatch(batch);
+            db_->upsertTracksBatch(batch, true);
             indexedTracks += static_cast<int>(batch.size());
             batch.clear();
         }

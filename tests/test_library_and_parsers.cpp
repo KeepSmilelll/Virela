@@ -126,6 +126,120 @@ private slots:
         QCOMPARE(db.queryPlaylistTracks(plId).first().id, batch[1].id);
     }
 
+    void removeLocalTracksAndClearRecentHistory() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString firstPath = dir.filePath(QStringLiteral("first.wav"));
+        const QString secondPath = dir.filePath(QStringLiteral("second.wav"));
+        QVERIFY(writeTinyWav(firstPath, 44100, 0.1));
+        QVERIFY(writeTinyWav(secondPath, 44100, 0.1));
+
+        LibraryDatabase db;
+        QVERIFY(db.open(dir.filePath(QStringLiteral("library.db"))));
+        LibraryScanner scanner(&db, nullptr);
+        QCOMPARE(scanner.scanSynchronously({dir.path()}), 2);
+        TrackInfo first;
+        TrackInfo second;
+        QVERIFY(db.findTrackByPath(firstPath, first));
+        QVERIFY(db.findTrackByPath(secondPath, second));
+
+        const auto playlist = db.createPlaylist(QStringLiteral("Test"));
+        QVERIFY(db.addTrackToPlaylist(playlist, first.id));
+        QVERIFY(db.addTrackToPlaylist(playlist, second.id));
+        QVERIFY(db.setFavorite(second.id, true));
+        QVERIFY(db.recordPlayback(second.id));
+        TrackInfo online;
+        online.source = QStringLiteral("netease");
+        online.remoteId = QStringLiteral("123");
+        int64_t onlineId = -1;
+        QVERIFY(db.recordOnlinePlayback(online, &onlineId));
+        QCOMPARE(db.queryRecentlyPlayed().size(), 2);
+        QVERIFY(db.clearRecentlyPlayed());
+        QVERIFY(db.queryRecentlyPlayed().isEmpty());
+        QVERIFY(db.findTrackById(second.id, second));
+        QCOMPARE(second.playCount, 1);
+        QVERIFY(second.isFavorite);
+
+        QVERIFY(db.removeLocalTracks({first.id, onlineId}));
+        QVERIFY(QFile::exists(firstPath));
+        QVERIFY(!db.findTrackById(first.id, first));
+        QVERIFY(db.findTrackById(onlineId, online));
+        QVERIFY(db.removePlaylistItem(playlist, 0));
+        QVERIFY(db.queryPlaylistTracks(playlist).isEmpty());
+
+        db.close();
+        QVERIFY(db.open(dir.filePath(QStringLiteral("library.db"))));
+        scanner.scanSynchronously({dir.path()}, true);
+        QVERIFY(!db.findTrackByPath(firstPath, first));
+        QVERIFY(db.findTrackByPath(secondPath, second));
+    }
+
+    void controllerRemovesLocalTracksIncrementallyAndClearsHistory() {
+        LibraryDatabase db;
+        QVERIFY(db.open(QStringLiteral(":memory:")));
+        QVector<TrackInfo> tracks;
+        for (int i = 0; i < 8; ++i) {
+            TrackInfo track;
+            track.filePath = QStringLiteral("/music/track%1.flac").arg(i);
+            track.title = QStringLiteral("Track %1").arg(i);
+            tracks.push_back(track);
+        }
+        QVERIFY(db.upsertTracksBatch(tracks));
+        QVERIFY(db.recordPlayback(tracks[0].id));
+        TrackInfo online;
+        online.source = QStringLiteral("netease");
+        online.remoteId = QStringLiteral("123");
+        QVERIFY(db.recordOnlinePlayback(online));
+
+        LibraryController library(&db, nullptr, nullptr, nullptr, nullptr);
+        library.setSortBy(QStringLiteral("title"));
+        auto* tracksModel = qobject_cast<TrackListModel*>(library.tracksModel());
+        QVERIFY(tracksModel);
+        const QVariantList ids = tracksModel->localTrackIds();
+        QCOMPARE(ids.size(), 8);
+        QCOMPARE(library.totalTrackCount(), 8);
+        const QPersistentModelIndex survivingIndex(tracksModel->index(4));
+
+        QSignalSpy rowsRemovedSpy(tracksModel, &TrackListModel::rowsRemoved);
+        QSignalSpy modelResetSpy(tracksModel, &TrackListModel::modelReset);
+        QSignalSpy countChangedSpy(tracksModel, &TrackListModel::countChanged);
+        library.removeLocalTracks({ids[3]}, false);
+
+        QCOMPARE(modelResetSpy.count(), 0);
+        QCOMPARE(rowsRemovedSpy.count(), 1);
+        QCOMPARE(rowsRemovedSpy[0].at(1).toInt(), 3);
+        QCOMPARE(rowsRemovedSpy[0].at(2).toInt(), 3);
+        QCOMPARE(countChangedSpy.count(), 1);
+        QCOMPARE(tracksModel->localTrackIds(), (QVariantList{ids[0], ids[1], ids[2], ids[4], ids[5], ids[6], ids[7]}));
+        QCOMPARE(library.totalTrackCount(), 7);
+        QCOMPARE(survivingIndex.row(), 3);
+
+        rowsRemovedSpy.clear();
+        countChangedSpy.clear();
+        library.removeLocalTracks({ids[1], ids[2], ids[6]}, false);
+
+        QCOMPARE(modelResetSpy.count(), 0);
+        QCOMPARE(rowsRemovedSpy.count(), 2);
+        QCOMPARE(rowsRemovedSpy[0].at(1).toInt(), 5);
+        QCOMPARE(rowsRemovedSpy[0].at(2).toInt(), 5);
+        QCOMPARE(rowsRemovedSpy[1].at(1).toInt(), 1);
+        QCOMPARE(rowsRemovedSpy[1].at(2).toInt(), 2);
+        QCOMPARE(countChangedSpy.count(), 1);
+        QCOMPARE(tracksModel->localTrackIds(), (QVariantList{ids[0], ids[4], ids[5], ids[7]}));
+        QCOMPARE(library.totalTrackCount(), 4);
+        QCOMPARE(survivingIndex.row(), 1);
+        QCOMPARE(survivingIndex.data(TrackListModel::TrackIdRole), ids[4]);
+
+        library.loadSection(QStringLiteral("recent"));
+        QCOMPARE(tracksModel->count(), 2);
+        QVERIFY(library.hasRecentPlays());
+        library.clearRecentlyPlayed();
+        QCOMPARE(tracksModel->count(), 0);
+        QVERIFY(db.queryRecentlyPlayed().isEmpty());
+        QVERIFY(!library.hasRecentPlays());
+        QCOMPARE(library.totalTrackCount(), 4);
+    }
+
     void cueParserTimestampsGb18030AndScannerFolding() {
         QCOMPARE(CueParser::parseCueTimestampMs(QStringLiteral("01:02:37")), 62493);
 
@@ -504,7 +618,8 @@ private slots:
 
     void testIconImageProvider() {
         const QStringList names = IconImageProvider::allIconNames();
-        QCOMPARE(names.size(), 52);
+        QCOMPARE(names.size(), 53);
+        QVERIFY(names.contains(QStringLiteral("list_check")));
 
         auto hasOpaquePixels = [](const QImage& img) {
             int maxAlpha = 0;

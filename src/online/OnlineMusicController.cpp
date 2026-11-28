@@ -132,6 +132,7 @@ QVariant OnlineAlbumListModel::data(const QModelIndex& index, int role) const {
     case ArtistRole:     return a.artist;
     case ArtistIdRole:   return a.artistId;
     case CoverUrlRole:   return OnlineMusicService::sizedCoverUrl(a.coverUrl, 320);
+    case FallbackCoverUrlRole: return OnlineMusicService::sizedCoverUrl(a.fallbackCoverUrl, 320);
     case YearRole:       return a.year;
     case TrackCountRole: return a.trackCount;
     default:             return {};
@@ -145,6 +146,7 @@ QHash<int, QByteArray> OnlineAlbumListModel::roleNames() const {
         {ArtistRole, "artist"},
         {ArtistIdRole, "artistId"},
         {CoverUrlRole, "coverUrl"},
+        {FallbackCoverUrlRole, "fallbackCoverUrl"},
         {YearRole, "year"},
         {TrackCountRole, "trackCount"}
     };
@@ -168,6 +170,7 @@ QVariant OnlineArtistListModel::data(const QModelIndex& index, int role) const {
     case ArtistIdRole:   return a.id;
     case NameRole:       return a.name;
     case CoverUrlRole:   return OnlineMusicService::sizedCoverUrl(a.coverUrl, 320);
+    case FallbackCoverUrlRole: return OnlineMusicService::sizedCoverUrl(a.fallbackCoverUrl, 320);
     case AlbumCountRole: return a.albumCount;
     case TrackCountRole: return a.trackCount;
     case BriefDescRole:  return a.briefDesc;
@@ -180,6 +183,7 @@ QHash<int, QByteArray> OnlineArtistListModel::roleNames() const {
         {ArtistIdRole, "artistId"},
         {NameRole, "name"},
         {CoverUrlRole, "coverUrl"},
+        {FallbackCoverUrlRole, "fallbackCoverUrl"},
         {AlbumCountRole, "albumCount"},
         {TrackCountRole, "trackCount"},
         {BriefDescRole, "briefDesc"}
@@ -587,7 +591,8 @@ QString OnlineMusicController::detectPlaylistLinkId(const QString& input) const 
 void OnlineMusicController::openAlbum(const QString& albumId,
                                       const QString& title,
                                       const QString& artist,
-                                      const QString& coverUrl) {
+                                      const QString& coverUrl,
+                                      const QString& fallbackCoverUrl) {
     if (!service_) return;
     const quint64 seq = ++detailSeq_;
     inDetail_ = true;
@@ -596,6 +601,7 @@ void OnlineMusicController::openAlbum(const QString& albumId,
     detailTitle_ = title;
     detailSubtitle_ = artist;
     detailCoverUrl_ = coverUrl;
+    detailFallbackCoverUrls_ = {fallbackCoverUrl};
     detailDescription_.clear();
     detailTracksModel_.setTracks({});
     emit detailChanged();
@@ -615,7 +621,7 @@ void OnlineMusicController::openAlbum(const QString& albumId,
                 ? QStringLiteral("%1 · %2").arg(detail.info.artist).arg(detail.info.year)
                 : detail.info.artist;
         }
-        if (!detail.info.coverUrl.isEmpty()) detailCoverUrl_ = detail.info.coverUrl;
+        updateDetailCover(detail.info.coverUrl, detail.info.fallbackCoverUrl);
         detailDescription_ = detail.info.description;
         detailTracksModel_.setTracks(detail.tracks);
         syncModelDownloadStatuses(detailTracksModel_, detail.tracks);
@@ -625,7 +631,8 @@ void OnlineMusicController::openAlbum(const QString& albumId,
 
 void OnlineMusicController::openArtist(const QString& artistId,
                                        const QString& name,
-                                       const QString& coverUrl) {
+                                       const QString& coverUrl,
+                                       const QString& fallbackCoverUrl) {
     if (!service_) return;
     const quint64 seq = ++detailSeq_;
     inDetail_ = true;
@@ -634,6 +641,7 @@ void OnlineMusicController::openArtist(const QString& artistId,
     detailTitle_ = name;
     detailSubtitle_ = tr("Top Tracks");
     detailCoverUrl_ = coverUrl;
+    detailFallbackCoverUrls_ = {fallbackCoverUrl};
     detailDescription_.clear();
     detailTracksModel_.setTracks({});
     emit detailChanged();
@@ -648,7 +656,7 @@ void OnlineMusicController::openArtist(const QString& artistId,
             return;
         }
         if (!detail.info.name.isEmpty()) detailTitle_ = detail.info.name;
-        if (!detail.info.coverUrl.isEmpty()) detailCoverUrl_ = detail.info.coverUrl;
+        updateDetailCover(detail.info.coverUrl, detail.info.fallbackCoverUrl);
         detailDescription_ = detail.info.briefDesc;
         detailSubtitle_ = tr("%1 track(s)").arg(detail.tracks.size());
         detailTracksModel_.setTracks(detail.tracks);
@@ -671,6 +679,7 @@ void OnlineMusicController::openPlaylist(const QString& playlistId,
     detailTitle_ = title.isEmpty() ? tr("Playlist #%1").arg(playlistId) : title;
     detailSubtitle_ = creator;
     detailCoverUrl_ = coverUrl;
+    detailFallbackCoverUrls_.clear();
     detailDescription_ = description;
     detailTracksModel_.setTracks({});
     emit detailChanged();
@@ -690,7 +699,7 @@ void OnlineMusicController::openPlaylist(const QString& playlistId,
         } else {
             detailSubtitle_ = tr("%1 track(s)").arg(detail.tracks.size());
         }
-        if (!detail.info.coverUrl.isEmpty()) detailCoverUrl_ = detail.info.coverUrl;
+        updateDetailCover(detail.info.coverUrl);
         if (!detail.info.description.isEmpty()) detailDescription_ = detail.info.description;
         detailTracksModel_.setTracks(detail.tracks);
         syncModelDownloadStatuses(detailTracksModel_, detail.tracks);
@@ -707,6 +716,7 @@ void OnlineMusicController::closeDetail() {
     detailTitle_.clear();
     detailSubtitle_.clear();
     detailCoverUrl_.clear();
+    detailFallbackCoverUrls_.clear();
     detailDescription_.clear();
     detailTracksModel_.setTracks({});
     setBusy(false);
@@ -1116,7 +1126,9 @@ void OnlineMusicController::tryFinalizeDownloadJob(const std::shared_ptr<Downloa
     activeDownloadsByCacheKey_.remove(job->cacheKey);
 
     const QString dlDir = settings_ ? settings_->onlineDownloadDir() : AppSettings::defaultDownloadDir();
-    const QString dstPath = buildDownloadDestinationPath(dlDir, job->track, job->ext);
+    const QString detectedExt = StreamCacheManager::detectExtensionFromFile(job->srcAudioPath);
+    const QString finalExt = detectedExt.isEmpty() ? job->ext : detectedExt;
+    const QString dstPath = buildDownloadDestinationPath(dlDir, job->track, finalExt);
     const QString primaryEmbeddedLrc = !job->lyrics.yrc.trimmed().isEmpty()
         ? job->lyrics.yrc
         : job->lyrics.lrc;
@@ -1260,6 +1272,23 @@ void OnlineMusicController::setNeteaseServiceDirFromUrl(const QUrl& folderUrl) {
 
 QString OnlineMusicController::detailCoverUrl() const {
     return OnlineMusicService::sizedCoverUrl(detailCoverUrl_, 320);
+}
+
+QStringList OnlineMusicController::detailCoverSources() const {
+    QStringList sources{detailCoverUrl()};
+    sources += detailFallbackCoverUrls_;
+    for (auto& source : sources) source = OnlineMusicService::sizedCoverUrl(source, 320);
+    sources.removeAll(QString());
+    sources.removeDuplicates();
+    return sources;
+}
+
+void OnlineMusicController::updateDetailCover(const QString& coverUrl, const QString& fallbackCoverUrl) {
+    if (!coverUrl.isEmpty() && coverUrl != detailCoverUrl_) {
+        detailFallbackCoverUrls_.prepend(detailCoverUrl_);
+        detailCoverUrl_ = coverUrl;
+    }
+    if (!fallbackCoverUrl.isEmpty()) detailFallbackCoverUrls_.prepend(fallbackCoverUrl);
 }
 
 QString OnlineMusicController::sizedCoverUrl(const QString& rawUrl, int sizePx) const {

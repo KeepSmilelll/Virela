@@ -99,11 +99,13 @@ GlassPanel {
                 required property bool isCurrent
                 required property bool isOnline
 
-                readonly property bool hovered: rowMa.containsMouse || rmMa.containsMouse
+                readonly property bool hovered: queueHover.hovered
                 readonly property bool nextStartsHere: root.controller.currentIndex >= 0
                     && index === root.controller.currentIndex + 1
                 width: ListView.view ? ListView.view.width : 256
                 height: 47 + (groupLabel.visible ? 21 : 0)
+
+                HoverHandler { id: queueHover }
 
                 Text {
                     id: groupLabel

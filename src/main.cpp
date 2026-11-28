@@ -162,7 +162,7 @@ int main(int argc, char* argv[]) {
     // Strict 4 MB QPixmapCache ceiling (down from Qt's 10 MB default) to cap startup RSS
     QPixmapCache::setCacheLimit(4096);
     app.setApplicationName(QStringLiteral("Virela"));
-    app.setApplicationVersion(QStringLiteral("1.0.0"));
+    app.setApplicationVersion(QStringLiteral("1.0.1"));
     app.setOrganizationName(QStringLiteral("Virela"));
     app.setWindowIcon(QIcon(QStringLiteral(":/resources/virela.ico")));
 #ifdef _WIN32
@@ -260,14 +260,18 @@ int main(int argc, char* argv[]) {
             && QFileInfo(cachedFile).size() < 850000;
         if (!cachedFile.isEmpty() && !looksLikeStaleTrial) {
             out.localCachePath = cachedFile;
-            out.formatBadge = virela::OnlineMusicService::formatBadgeForQuality(quality);
+            const QString detectedExt = virela::StreamCacheManager::detectExtensionFromFile(cachedFile);
+            const QString effectiveExt = detectedExt.isEmpty() ? QFileInfo(cachedFile).suffix().toLower() : detectedExt;
+            out.codec = effectiveExt;
+            out.formatBadge = virela::OnlineMusicService::formatBadgeForQuality(quality, effectiveExt);
             return out;
         }
 
         if (!looksLikeStaleTrial) {
             if (auto existing = streamCache.activeSessionForKey(cacheKey)) {
+                out.codec = existing->ext();
+                out.formatBadge = virela::OnlineMusicService::formatBadgeForQuality(quality, out.codec);
                 out.session = std::move(existing);
-                out.formatBadge = virela::OnlineMusicService::formatBadgeForQuality(quality);
                 return out;
             }
         }

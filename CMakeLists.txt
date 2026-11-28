@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.28)
-project(Virela VERSION 1.0.0 LANGUAGES C CXX)
+project(Virela VERSION 1.0.1 LANGUAGES C CXX)
 
 option(VIRELA_BUILD_TESTS "Build automated unit tests" ON)
 option(VIRELA_ENABLE_ASAN "Enable AddressSanitizer/LeakSanitizer (Linux/Clang/GCC)" OFF)
@@ -227,6 +227,7 @@ qt_add_qml_module(virela
         qml/components/PlaybackBar.qml
         qml/components/QueueDrawer.qml
         qml/components/TrackInfoDialog.qml
+        qml/components/VirelaConfirmDialog.qml
         qml/views/TracksView.qml
         qml/views/AlbumsView.qml
         qml/views/ArtistsView.qml

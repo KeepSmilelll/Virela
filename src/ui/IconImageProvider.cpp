@@ -46,6 +46,7 @@ const QHash<QString, QString>& iconPathTable() {
         {QStringLiteral("moon"),             QStringLiteral("M 20 14.5 A 8.5 8.5 0 1 1 9.5 4 A 6.8 6.8 0 0 0 20 14.5 Z")},
         {QStringLiteral("mini"),             QStringLiteral("M 3 5 H 21 V 19 H 3 Z M 11 11 H 18 V 16 H 11 Z")},
         {QStringLiteral("minimize"),         QStringLiteral("M 5 12 H 19")},
+        {QStringLiteral("list_check"),       QStringLiteral("M 3.5 7.5 L 5.8 9.8 L 9.5 5.5 M 12.5 7.5 H 20.5 M 3.5 16.5 L 5.8 18.8 L 9.5 14.5 M 12.5 16.5 H 20.5")},
         {QStringLiteral("maximize"),         QStringLiteral("M 5 5 H 19 V 19 H 5 Z")},
         {QStringLiteral("restore"),          QStringLiteral("M 5 9 H 15 V 19 H 5 Z M 9 9 V 5 H 19 V 15 H 15")},
         {QStringLiteral("close"),            QStringLiteral("M 6 6 L 18 18 M 18 6 L 6 18")},

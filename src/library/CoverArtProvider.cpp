@@ -34,6 +34,10 @@ public:
         return image_.isNull() ? nullptr : QQuickTextureFactory::textureFactoryForImage(image_);
     }
 
+    QString errorString() const override {
+        return image_.isNull() ? QStringLiteral("Cover image is unavailable") : QString();
+    }
+
 private:
     CoverArtProvider* provider_ = nullptr;
     QString hash_;

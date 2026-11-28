@@ -9,7 +9,9 @@
 
 #include <QDir>
 #include <QDirIterator>
+#include <QFile>
 #include <QFileInfo>
+#include <QSet>
 
 namespace virela {
 
@@ -122,6 +124,42 @@ void TrackListModel::setTracks(QVector<TrackInfo> tracks) {
     emit countChanged();
 }
 
+int TrackListModel::removeTracksByIds(const QSet<int64_t>& ids) {
+    if (ids.isEmpty()) return 0;
+
+    const auto matches = [&](int row) {
+        const TrackInfo& track = tracks_.at(row);
+        return track.id >= 0 && !track.isOnline() && ids.contains(track.id);
+    };
+
+    int removed = 0;
+    for (int row = count() - 1; row >= 0;) {
+        if (!matches(row)) {
+            --row;
+            continue;
+        }
+        const int last = row;
+        while (row > 0 && matches(row - 1)) --row;
+        const int first = row;
+        beginRemoveRows(QModelIndex(), first, last);
+        tracks_.erase(tracks_.begin() + first, tracks_.begin() + last + 1);
+        endRemoveRows();
+        removed += last - first + 1;
+        --row;
+    }
+    if (removed > 0) emit countChanged();
+    return removed;
+}
+
+bool TrackListModel::removeRowAt(int row) {
+    if (row < 0 || row >= tracks_.size()) return false;
+    beginRemoveRows(QModelIndex(), row, row);
+    tracks_.removeAt(row);
+    endRemoveRows();
+    emit countChanged();
+    return true;
+}
+
 void TrackListModel::updateFavoriteForTrack(int64_t trackId, bool favorite) {
     for (int i = 0; i < tracks_.size(); ++i) {
         if (tracks_[i].id == trackId) {
@@ -144,6 +182,15 @@ void TrackListModel::updateFavoriteForKey(const QString& trackKey, bool favorite
 QVariantMap TrackListModel::trackMapAt(int row) const {
     if (row < 0 || row >= tracks_.size()) return {};
     return tracks_[row].toVariantMap();
+}
+
+QVariantList TrackListModel::localTrackIds() const {
+    QVariantList ids;
+    ids.reserve(tracks_.size());
+    for (const auto& track : tracks_) {
+        if (track.id >= 0 && !track.isOnline()) ids.push_back(QVariant::fromValue(track.id));
+    }
+    return ids;
 }
 
 // ---- AlbumListModel ----
@@ -335,22 +382,10 @@ void LibraryController::refreshAll() {
     artistsDirty_ = true;
     downloadsDirty_ = true;
 
-    if (tracksLoaded_) {
-        reloadTracksForCurrentSection();
-        tracksDirty_ = false;
-    }
-    if (albumsLoaded_) {
-        albumsModel_.setAlbums(db_->queryAlbums(searchQuery_));
-        albumsDirty_ = false;
-    }
-    if (artistsLoaded_) {
-        artistsModel_.setArtists(db_->queryArtists(searchQuery_));
-        artistsDirty_ = false;
-    }
-    if (downloadsLoaded_) {
-        reloadDownloadedTracks();
-        downloadsDirty_ = false;
-    }
+    if (tracksLoaded_) ensureTracksLoaded();
+    if (albumsLoaded_) ensureAlbumsLoaded();
+    if (artistsLoaded_) ensureArtistsLoaded();
+    if (downloadsLoaded_) ensureDownloadsLoaded();
 
     reloadPlaylists();
     reloadPinnedPlaylists();
@@ -507,6 +542,75 @@ void LibraryController::loadSection(const QString& section) {
     reloadTracksForCurrentSection();
     if (section == QStringLiteral("folders")) {
         reloadFolderBrowser();
+    }
+}
+
+void LibraryController::clearRecentlyPlayed() {
+    if (!db_ || !db_->clearRecentlyPlayed()) {
+        if (player_) player_->showToast(tr("Could not clear recent playback history."));
+        return;
+    }
+    refreshAll();
+    if (player_) player_->showToast(tr("Cleared recent playback history."));
+}
+
+void LibraryController::removeLocalTracks(const QVariantList& trackIds, bool deleteAudioFiles) {
+    if (!db_ || !db_->isOpen()) return;
+
+    QSet<qint64> seenIds;
+    QVector<int64_t> removedIds;
+    int keptCount = 0;
+    for (const auto& value : trackIds) {
+        bool valid = false;
+        const qint64 id = value.toLongLong(&valid);
+        if (!valid || id < 0 || seenIds.contains(id)) continue;
+        seenIds.insert(id);
+
+        TrackInfo track;
+        if (!db_->findTrackById(id, track) || track.isOnline()) continue;
+        if (deleteAudioFiles) {
+            const QFileInfo file(track.filePath);
+            // A CUE entry can share its audio with other tracks.
+            if (track.isCue || file.filePath().isEmpty() || !file.isAbsolute()
+                || (file.exists() && (!file.isFile() || !QFile::moveToTrash(file.absoluteFilePath())))) {
+                ++keptCount;
+                continue;
+            }
+        }
+        removedIds.push_back(id);
+    }
+
+    if (!removedIds.isEmpty()) {
+        if (!db_->removeLocalTracks(removedIds)) {
+            if (player_) player_->showToast(tr("Could not update the local library."));
+            return;
+        }
+        const QSet<int64_t> removedSet(removedIds.cbegin(), removedIds.cend());
+        totalTrackCount_ = db_->totalTrackCount();
+        if (tracksLoaded_) {
+            tracksDirty_ = false;
+            tracksModel_.removeTracksByIds(removedSet);
+        }
+        if (detailTracksModel_.count() > 0) detailTracksModel_.removeTracksByIds(removedSet);
+        if (downloadsLoaded_) downloadedTracksModel_.removeTracksByIds(removedSet);
+
+        albumsDirty_ = true;
+        artistsDirty_ = true;
+        if (albumsLoaded_) ensureAlbumsLoaded();
+        if (artistsLoaded_) ensureArtistsLoaded();
+
+        reloadPlaylists();
+        reloadPinnedPlaylists();
+        if (currentSection_ == QStringLiteral("folders")) reloadFolderBrowser();
+        reloadHomeSummaries();
+        emit libraryUpdated();
+        emit favoritesChanged();
+    }
+    if (player_ && keptCount > 0) {
+        player_->showToast(tr("Removed %1 track(s). Kept %2 because their audio could not be moved to the Recycle Bin.")
+                               .arg(removedIds.size()).arg(keptCount));
+    } else if (player_ && !removedIds.isEmpty()) {
+        player_->showToast(tr("Removed %1 track(s) from the library.").arg(removedIds.size()));
     }
 }
 
@@ -762,7 +866,8 @@ void LibraryController::toggleFavorite(qint64 trackId, bool currentFav) {
             player_->setCurrentTrackFavoriteState(nextFav);
         }
         if (currentSection_ == QStringLiteral("favorites") && tracksLoaded_ && !nextFav) {
-            reloadTracksForCurrentSection();
+            tracksDirty_ = false;
+            tracksModel_.removeTracksByIds({trackId});
         } else {
             tracksDirty_ = true;
         }
@@ -904,10 +1009,15 @@ bool LibraryController::isOnlinePlaylistPinned(const QString& source, const QStr
 void LibraryController::removeTrackFromPlaylist(qint64 playlistId, int position) {
     if (!db_) return;
     if (db_->removePlaylistItem(playlistId, position)) {
-        reloadPlaylists();
-        if (activePlaylistId_ == playlistId) {
-            reloadTracksForCurrentSection();
+        if (activePlaylistId_ == playlistId && currentSection_ == QStringLiteral("playlist")) {
+            tracksDirty_ = false;
+            if (!tracksLoaded_ || !tracksModel_.removeRowAt(position)) {
+                reloadTracksForCurrentSection();
+            }
         }
+        reloadPlaylists();
+        reloadHomeSummaries();
+        emit libraryUpdated();
     }
 }
 

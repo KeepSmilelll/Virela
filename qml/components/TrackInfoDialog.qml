@@ -1,13 +1,13 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
-import QtQuick.Effects
 import Virela.UI
 
 Item {
     id: root
 
     property var trackMap: ({})
+    property string currentCoverUrl: ""
     property bool open: true
     property real animProgress: 0.0
     signal closeRequested()
@@ -140,36 +140,27 @@ Item {
                     border.color: DesignTokens.borderHighlight
                     clip: true
 
-                    Rectangle {
-                        id: infoCoverMask
-                        anchors.fill: parent
-                        radius: DesignTokens.radiusMd
-                        visible: false
-                        layer.enabled: infoCoverImg.status === Image.Ready
-                        layer.smooth: true
-                    }
-
                     Image {
                         id: infoCoverImg
+                        readonly property var coverSources: [
+                            root.currentCoverUrl,
+                            root.trackMap.coverHash ? "image://cover/" + root.trackMap.coverHash + "?size=160" : "",
+                            root.trackMap.coverUrl
+                        ].filter((url, index, urls) => url && urls.indexOf(url) === index)
+                        property int sourceIndex: 0
+                        onCoverSourcesChanged: sourceIndex = 0
                         anchors.fill: parent
-                        source: (root.trackMap.coverHash && root.trackMap.coverHash.length > 0)
-                            ? ("image://cover/" + root.trackMap.coverHash + "?size=160")
-                            : (root.trackMap.coverUrl || "")
+                        anchors.margins: 2
+                        source: coverSources[sourceIndex] || ""
+                        onStatusChanged: {
+                            if (status === Image.Error && sourceIndex + 1 < coverSources.length)
+                                ++sourceIndex
+                        }
                         sourceSize: Qt.size(160, 160)
                         fillMode: Image.PreserveAspectCrop
                         asynchronous: true
                         cache: false
-                        visible: false
-                    }
-
-                    MultiEffect {
-                        anchors.fill: infoCoverImg
-                        visible: infoCoverImg.status === Image.Ready
-                        source: infoCoverImg
-                        maskEnabled: true
-                        maskSource: infoCoverMask
-                        maskThresholdMin: 0.5
-                        maskSpreadAtMin: 1.0
+                        visible: status === Image.Ready
                     }
 
                     IconGlyph {

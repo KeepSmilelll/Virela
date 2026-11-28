@@ -5,6 +5,7 @@
 
 #include <QAbstractListModel>
 #include <QObject>
+#include <QSet>
 #include <QUrl>
 #include <QVariantList>
 
@@ -58,6 +59,9 @@ public:
     void updateFavoriteForKey(const QString& trackKey, bool favorite);
 
     Q_INVOKABLE QVariantMap trackMapAt(int row) const;
+    Q_INVOKABLE QVariantList localTrackIds() const;
+    int removeTracksByIds(const QSet<int64_t>& ids);
+    bool removeRowAt(int row);
 
 signals:
     void countChanged();
@@ -190,6 +194,8 @@ public:
     // View loaders
     Q_INVOKABLE void refreshAll();
     Q_INVOKABLE void loadSection(const QString& section);
+    Q_INVOKABLE void clearRecentlyPlayed();
+    Q_INVOKABLE void removeLocalTracks(const QVariantList& trackIds, bool deleteAudioFiles);
     Q_INVOKABLE void openAlbum(const QString& album, const QString& albumArtist);
     Q_INVOKABLE void openArtist(const QString& artist);
     Q_INVOKABLE void openFolder(const QString& folderPath);

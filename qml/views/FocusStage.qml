@@ -926,11 +926,13 @@ Item {
                         required property bool isCurrent
                         required property bool isOnline
 
-                        readonly property bool hovered: rqMa.containsMouse || rqRmMa.containsMouse
+                        readonly property bool hovered: rqHover.hovered
                         readonly property bool nextStartsHere: root.controller.currentIndex >= 0
                             && index === root.controller.currentIndex + 1
                         width: ListView.view ? ListView.view.width : 280
                         height: 44 + (rqGroupLbl.visible ? 20 : 0)
+
+                        HoverHandler { id: rqHover }
 
                         Text {
                             id: rqGroupLbl
@@ -1863,11 +1865,13 @@ Item {
                         required property bool isCurrent
                         required property bool isOnline
 
-                        readonly property bool hovered: iqMa.containsMouse || iqRmMa.containsMouse
+                        readonly property bool hovered: iqHover.hovered
                         readonly property bool nextStartsHere: root.controller.currentIndex >= 0
                             && index === root.controller.currentIndex + 1
                         width: ListView.view ? ListView.view.width : 400
                         height: 48 + (iqGroupLbl.visible ? 22 : 0)
+
+                        HoverHandler { id: iqHover }
 
                         Text {
                             id: iqGroupLbl

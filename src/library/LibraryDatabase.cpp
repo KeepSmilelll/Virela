@@ -212,6 +212,12 @@ bool LibraryDatabase::initSchema() {
         CREATE INDEX IF NOT EXISTS idx_tracks_recent ON tracks(last_played_at DESC);
         CREATE INDEX IF NOT EXISTS idx_tracks_path ON tracks(file_path);
 
+        CREATE TABLE IF NOT EXISTS excluded_local_tracks (
+            file_path TEXT NOT NULL,
+            start_ms INTEGER NOT NULL,
+            PRIMARY KEY (file_path, start_ms)
+        );
+
         CREATE VIRTUAL TABLE IF NOT EXISTS tracks_fts USING fts5(
             title, artist, album, album_artist, file_path,
             content='tracks', content_rowid='id',
@@ -299,7 +305,7 @@ bool LibraryDatabase::initSchema() {
     return execSql("CREATE INDEX IF NOT EXISTS idx_tracks_source_remote ON tracks(source, remote_id);");
 }
 
-bool LibraryDatabase::upsertTracksBatch(QVector<TrackInfo>& tracks) {
+bool LibraryDatabase::upsertTracksBatch(QVector<TrackInfo>& tracks, bool respectExclusions) {
     if (tracks.isEmpty()) return true;
     std::lock_guard<std::mutex> lock(mutex_);
     if (!db_) return false;
@@ -317,7 +323,7 @@ bool LibraryDatabase::upsertTracksBatch(QVector<TrackInfo>& tracks) {
             rg_track_gain, rg_track_peak, rg_album_gain, rg_album_peak,
             has_rg_track, has_rg_album, cover_hash, file_size, file_mtime, added_at,
             source, remote_id
-        ) VALUES (
+        ) SELECT
             ?1, ?2, ?3, ?4, ?5,
             ?6, ?7, ?8, ?9, ?10, ?11,
             ?12, ?13, ?14, ?15, ?16, ?17,
@@ -325,7 +331,9 @@ bool LibraryDatabase::upsertTracksBatch(QVector<TrackInfo>& tracks) {
             ?22, ?23, ?24, ?25,
             ?26, ?27, ?28, ?29, ?30, ?31,
             'local', ?32
-        )
+        WHERE ?33 = 0
+            OR NOT EXISTS (SELECT 1 FROM excluded_local_tracks WHERE file_path = ?1 AND start_ms = ?4)
+            OR EXISTS (SELECT 1 FROM tracks WHERE file_path = ?1 AND start_ms = ?4 AND source = 'local')
         ON CONFLICT(file_path, start_ms) DO UPDATE SET
             source='local',
             remote_id=CASE WHEN excluded.remote_id != '' THEN excluded.remote_id ELSE tracks.remote_id END,
@@ -405,6 +413,7 @@ bool LibraryDatabase::upsertTracksBatch(QVector<TrackInfo>& tracks) {
             sqlite3_bind_int64(stmt.get(), 30, t.fileMtime);
             sqlite3_bind_int64(stmt.get(), 31, t.addedAt > 0 ? t.addedAt : now);
             bindText(stmt.get(), 32, t.remoteId);
+            sqlite3_bind_int(stmt.get(), 33, respectExclusions);
 
             if (sqlite3_step(stmt.get()) == SQLITE_ROW) {
                 t.id = sqlite3_column_int64(stmt.get(), 0);
@@ -424,6 +433,39 @@ bool LibraryDatabase::upsertTrack(TrackInfo& track) {
         track.id = batch.first().id;
     }
     return ok;
+}
+
+bool LibraryDatabase::removeLocalTracks(const QVector<int64_t>& trackIds) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!db_ || !execSql("BEGIN IMMEDIATE;")) return false;
+
+    sqlite3_stmt* raw = nullptr;
+    const bool canExclude = sqlite3_prepare_v2(db_,
+        "INSERT OR IGNORE INTO excluded_local_tracks(file_path, start_ms) "
+        "SELECT file_path, start_ms FROM tracks WHERE id = ?1 AND source = 'local';",
+        -1, &raw, nullptr) == SQLITE_OK;
+    StmtGuard excludeStmt(raw);
+    raw = nullptr;
+    const bool canRemove = sqlite3_prepare_v2(db_, "DELETE FROM tracks WHERE id = ?1 AND source = 'local';",
+                                             -1, &raw, nullptr) == SQLITE_OK;
+    StmtGuard removeStmt(raw);
+    if (canExclude && canRemove) {
+        const auto executeForId = [](sqlite3_stmt* stmt, int64_t id) {
+            sqlite3_reset(stmt);
+            sqlite3_bind_int64(stmt, 1, id);
+            return sqlite3_step(stmt) == SQLITE_DONE;
+        };
+        bool ok = true;
+        for (const int64_t id : trackIds) {
+            if (!executeForId(excludeStmt.get(), id) || !executeForId(removeStmt.get(), id)) {
+                ok = false;
+                break;
+            }
+        }
+        if (ok && execSql("COMMIT;")) return true;
+    }
+    execSql("ROLLBACK;");
+    return false;
 }
 
 bool LibraryDatabase::removeTracksForBackingFile(const QString& filePath) {
@@ -790,6 +832,11 @@ bool LibraryDatabase::recordPlayback(int64_t trackId) {
     sqlite3_bind_int64(s.get(), 1, QDateTime::currentSecsSinceEpoch());
     sqlite3_bind_int64(s.get(), 2, trackId);
     return sqlite3_step(s.get()) == SQLITE_DONE;
+}
+
+bool LibraryDatabase::clearRecentlyPlayed() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return execSql("UPDATE tracks SET last_played_at = 0 WHERE last_played_at > 0;");
 }
 
 int64_t LibraryDatabase::findUpgradedLocalIdLocked(const QString& remoteId) const {
@@ -1238,31 +1285,17 @@ bool LibraryDatabase::addTrackToPlaylist(int64_t playlistId, int64_t trackId) {
 
 bool LibraryDatabase::removePlaylistItem(int64_t playlistId, int position) {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (!db_) return false;
-    if (!execSql("BEGIN IMMEDIATE;")) return false;
-
-    sqlite3_stmt* rawDel = nullptr;
-    if (sqlite3_prepare_v2(db_, "DELETE FROM playlist_items WHERE playlist_id = ?1 AND position = ?2;", -1, &rawDel, nullptr) != SQLITE_OK) {
-        execSql("ROLLBACK;");
-        return false;
-    }
-    {
-        StmtGuard s(rawDel);
-        sqlite3_bind_int64(s.get(), 1, playlistId);
-        sqlite3_bind_int(s.get(), 2, position);
-        sqlite3_step(s.get());
-    }
-
-    // Re-compact positions
-    sqlite3_stmt* rawShift = nullptr;
-    if (sqlite3_prepare_v2(db_, "UPDATE playlist_items SET position = position - 1 WHERE playlist_id = ?1 AND position > ?2;", -1, &rawShift, nullptr) == SQLITE_OK) {
-        StmtGuard s(rawShift);
-        sqlite3_bind_int64(s.get(), 1, playlistId);
-        sqlite3_bind_int(s.get(), 2, position);
-        sqlite3_step(s.get());
-    }
-
-    return execSql("COMMIT;");
+    if (!db_ || position < 0) return false;
+    // The view supplies a row index. Cascaded track deletions can leave gaps in stored positions.
+    static constexpr const char* kSql =
+        "DELETE FROM playlist_items WHERE playlist_id = ?1 AND position = ("
+        "SELECT position FROM playlist_items WHERE playlist_id = ?1 ORDER BY position LIMIT 1 OFFSET ?2);";
+    sqlite3_stmt* raw = nullptr;
+    if (sqlite3_prepare_v2(db_, kSql, -1, &raw, nullptr) != SQLITE_OK) return false;
+    StmtGuard s(raw);
+    sqlite3_bind_int64(s.get(), 1, playlistId);
+    sqlite3_bind_int(s.get(), 2, position);
+    return sqlite3_step(s.get()) == SQLITE_DONE && sqlite3_changes(db_) > 0;
 }
 
 QVector<TrackInfo> LibraryDatabase::queryPlaylistTracks(int64_t playlistId) const {

@@ -61,8 +61,9 @@ public:
     bool isOpen() const noexcept { return db_ != nullptr; }
 
     // Batch upsert inside a single SQLite transaction for fast library scans
-    bool upsertTracksBatch(QVector<TrackInfo>& tracks);
+    bool upsertTracksBatch(QVector<TrackInfo>& tracks, bool respectExclusions = false);
     bool upsertTrack(TrackInfo& track);
+    bool removeLocalTracks(const QVector<int64_t>& trackIds);
     bool removeTracksForBackingFile(const QString& filePath);
     bool removeTracksOutsideFolders(const QStringList& watchedFolders);
 
@@ -88,6 +89,7 @@ public:
 
     bool setFavorite(int64_t trackId, bool favorite);
     bool recordPlayback(int64_t trackId);
+    bool clearRecentlyPlayed();
 
     // Cross-source online tracks, favorites, playback stats & local upgrade
     int64_t upsertOnlineTrack(const TrackInfo& track);

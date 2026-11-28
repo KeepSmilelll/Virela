@@ -7,6 +7,7 @@
 #include <QHash>
 #include <QObject>
 #include <QSet>
+#include <QStringList>
 #include <QThreadPool>
 #include <QUrl>
 #include <QVariantMap>
@@ -76,7 +77,8 @@ public:
         ArtistIdRole,
         CoverUrlRole,
         YearRole,
-        TrackCountRole
+        TrackCountRole,
+        FallbackCoverUrlRole
     };
 
     explicit OnlineAlbumListModel(QObject* parent = nullptr) : QAbstractListModel(parent) {}
@@ -106,7 +108,8 @@ public:
         CoverUrlRole,
         AlbumCountRole,
         TrackCountRole,
-        BriefDescRole
+        BriefDescRole,
+        FallbackCoverUrlRole
     };
 
     explicit OnlineArtistListModel(QObject* parent = nullptr) : QAbstractListModel(parent) {}
@@ -185,6 +188,7 @@ class OnlineMusicController : public QObject {
     Q_PROPERTY(QString detailTitle READ detailTitle NOTIFY detailChanged)
     Q_PROPERTY(QString detailSubtitle READ detailSubtitle NOTIFY detailChanged)
     Q_PROPERTY(QString detailCoverUrl READ detailCoverUrl NOTIFY detailChanged)
+    Q_PROPERTY(QStringList detailCoverSources READ detailCoverSources NOTIFY detailChanged)
     Q_PROPERTY(QString detailDescription READ detailDescription NOTIFY detailChanged)
     Q_PROPERTY(int detailTrackCount READ detailTrackCount NOTIFY detailChanged)
 
@@ -241,6 +245,7 @@ public:
     QString detailTitle() const { return detailTitle_; }
     QString detailSubtitle() const { return detailSubtitle_; }
     QString detailCoverUrl() const;
+    QStringList detailCoverSources() const;
     QString detailDescription() const { return detailDescription_; }
     int detailTrackCount() const { return detailTracksModel_.count(); }
 
@@ -273,10 +278,12 @@ public:
     Q_INVOKABLE void openAlbum(const QString& albumId,
                                const QString& title = {},
                                const QString& artist = {},
-                               const QString& coverUrl = {});
+                               const QString& coverUrl = {},
+                               const QString& fallbackCoverUrl = {});
     Q_INVOKABLE void openArtist(const QString& artistId,
                                 const QString& name = {},
-                                const QString& coverUrl = {});
+                                const QString& coverUrl = {},
+                                const QString& fallbackCoverUrl = {});
     Q_INVOKABLE void openPlaylist(const QString& playlistId,
                                   const QString& title = {},
                                   const QString& creator = {},
@@ -347,6 +354,7 @@ private:
 
     void setBusy(bool b);
     void setError(const QString& err);
+    void updateDetailCover(const QString& coverUrl, const QString& fallbackCoverUrl = {});
     void enqueueDownloadTrack(const TrackInfo& track);
     void pumpDownloadQueue();
     void startDownloadJob(const TrackInfo& track);
@@ -397,6 +405,7 @@ private:
     QString detailTitle_;
     QString detailSubtitle_;
     QString detailCoverUrl_;
+    QStringList detailFallbackCoverUrls_;
     QString detailDescription_;
 
     bool testingConnection_ = false;

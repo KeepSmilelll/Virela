@@ -10,13 +10,22 @@ Item {
     required property var lib
     property var heroLayer: null
     property string activeTab: "tracks" // "tracks" | "albums" | "artists" | "folders"
+    property bool selectingTracks: false
 
     signal tabChanged(string tab)
     signal addFolderRequested()
     signal openFilesRequested()
     signal inspectTrack(var trackMap)
+    signal removeTracksRequested(var trackIds, string singleTrackTitle, bool fromSelectionMode)
 
     readonly property bool compact: width < 680
+    readonly property bool canSelectTracks: activeTab === "tracks" && lib.tracksModel.count > 0
+
+    onCanSelectTracksChanged: if (!canSelectTracks) exitSelectionMode()
+
+    function exitSelectionMode() {
+        selectingTracks = false
+    }
 
     function openAlbumDetail(albumName, albumArtist, coverHash, year) {
         if (root.activeTab !== "albums") {
@@ -158,15 +167,23 @@ Item {
 
             Repeater {
                 model: [
-                    { key: "tracks",  label: qsTr("All Tracks"), count: root.lib.tracksModel.count },
-                    { key: "albums",  label: qsTr("Albums"),     count: root.lib.albumsModel.count },
-                    { key: "artists", label: qsTr("Artists"),    count: root.lib.artistsModel.count },
-                    { key: "folders", label: qsTr("Folders"),    count: -1 }
+                    { key: "tracks",  label: qsTr("All Tracks") },
+                    { key: "albums",  label: qsTr("Albums") },
+                    { key: "artists", label: qsTr("Artists") },
+                    { key: "folders", label: qsTr("Folders") }
                 ]
                 delegate: Rectangle {
                     id: subTab
                     required property var modelData
                     readonly property bool active: root.activeTab === modelData.key
+                    readonly property int itemCount: {
+                        switch (modelData.key) {
+                        case "tracks": return root.lib.tracksModel.count
+                        case "albums": return root.lib.albumsModel.count
+                        case "artists": return root.lib.artistsModel.count
+                        default: return 0
+                        }
+                    }
                     implicitWidth: tabRow.implicitWidth + 24
                     implicitHeight: 30
                     radius: 15
@@ -189,8 +206,8 @@ Item {
                             font.weight: subTab.active ? Font.DemiBold : Font.Medium
                         }
                         Text {
-                            visible: subTab.modelData.count > 0
-                            text: String(subTab.modelData.count)
+                            visible: subTab.itemCount > 0
+                            text: String(subTab.itemCount)
                             color: subTab.active ? DesignTokens.accent : DesignTokens.textTertiary
                             font.family: DesignTokens.fontFamily
                             font.pixelSize: 10
@@ -211,6 +228,15 @@ Item {
             }
 
             Item { Layout.fillWidth: true }
+
+            VirelaButton {
+                visible: root.canSelectTracks
+                compact: true
+                accentTinted: root.selectingTracks
+                iconName: root.selectingTracks ? "check" : "list_check"
+                text: root.selectingTracks ? qsTr("Done") : qsTr("Select Tracks")
+                onClicked: root.selectingTracks = !root.selectingTracks
+            }
         }
 
         // Embedded Sub-View Viewport
@@ -228,9 +254,13 @@ Item {
                     lib: root.lib
                     sectionKey: "tracks"
                     sectionTitle: qsTr("All Tracks")
+                    selectingTracks: root.selectingTracks
                     onAddFolderRequested: root.addFolderRequested()
                     onOpenFilesRequested: root.openFilesRequested()
                     onInspectTrack: (map) => root.inspectTrack(map)
+                    onExitSelectionRequested: root.exitSelectionMode()
+                    onRemoveTracksRequested: (ids, title, fromSelectionMode) =>
+                        root.removeTracksRequested(ids, title, fromSelectionMode)
                 }
             }
 

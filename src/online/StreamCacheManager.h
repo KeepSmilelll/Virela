@@ -101,6 +101,7 @@ private:
     void mergeRangeLocked(int64_t start, int64_t end);
     int64_t contiguousEndFromLocked(int64_t offset) const;
     std::pair<int64_t, int64_t> firstMissingGapLocked() const;
+    void applyDetectedExtensionLocked(const QString& detectedExt, bool fromMagic);
 
     StreamCacheManager* manager_ = nullptr;
     QString cacheKey_;
@@ -114,6 +115,7 @@ private:
     mutable std::mutex stateMutex_;
     std::condition_variable stateCv_;
 
+    // Acquire stateMutex_ first when both mutexes are needed.
     std::mutex fileMutex_;
     QFile file_;
 
@@ -124,6 +126,7 @@ private:
     quint64 netGeneration_ = 0;
     bool acceptRanges_ = false;
     bool headersReady_ = false;
+    bool extConfirmedByMagic_ = false;
     bool complete_ = false;
     bool failed_ = false;
     QString errorString_;
@@ -149,6 +152,9 @@ public:
     ~StreamCacheManager() override;
 
     static QString makeCacheKey(const QString& source, const QString& remoteId, const QString& quality);
+    static QString inferExtensionFromUrl(const QUrl& url);
+    static QString detectExtensionFromMagic(const QByteArray& headerBytes);
+    static QString detectExtensionFromFile(const QString& filePath);
     static QString inferExtension(const QString& contentType, const QUrl& url, const QString& hint = {});
 
     QString cacheDir() const { return cacheDir_; }

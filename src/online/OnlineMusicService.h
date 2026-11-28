@@ -27,6 +27,7 @@ struct OnlineAlbumItem {
     int year = 0;
     int trackCount = 0;
     QString description;
+    QString fallbackCoverUrl;
 };
 
 struct OnlineArtistItem {
@@ -36,6 +37,7 @@ struct OnlineArtistItem {
     int albumCount = 0;
     int trackCount = 0;
     QString briefDesc;
+    QString fallbackCoverUrl;
 };
 
 struct OnlinePlaylistItem {
@@ -213,7 +215,8 @@ private:
                                                  const QString& remoteId,
                                                  const QString& quality,
                                                  const std::atomic<bool>* abortFlag,
-                                                 int timeoutMs);
+                                                 int timeoutMs,
+                                                 qint64 expectedDurationMs = 0);
     ResolvedStreamInfo resolveViaNeteaseMatchBlocking(const ConfigSnapshot& cfg,
                                                       const QString& remoteId,
                                                       const QString& quality,

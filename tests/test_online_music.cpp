@@ -27,6 +27,10 @@
 #include <QJsonObject>
 #include <QMutex>
 #include <QMutexLocker>
+#include <QNetworkAccessManager>
+#include <QNetworkProxy>
+#include <QNetworkReply>
+#include <QNetworkRequest>
 #include <QPointer>
 #include <QProcess>
 #include <QRegularExpression>
@@ -1529,21 +1533,22 @@ private slots:
         QVERIFY(mgr.neteaseRunning());
         QVERIFY(mgr.metingRunning());
 
-        // Verify live HTTP 200 responses from both managed processes
-        auto probeHttp = [](quint16 port) -> QByteArray {
-            QTcpSocket sock;
-            sock.connectToHost(QStringLiteral("127.0.0.1"), port);
-            if (!sock.waitForConnected(1000)) return {};
-            sock.write("GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
-            sock.waitForBytesWritten(1000);
-            QByteArray data;
-            while (sock.waitForReadyRead(1000)) {
-                data.append(sock.readAll());
-            }
-            return data;
+        QNetworkAccessManager http;
+        http.setProxy(QNetworkProxy::NoProxy);
+        const QList<std::pair<quint16, QString>> expected = {
+            {portA, QStringLiteral("ncm")}, {portB, QStringLiteral("met")}
         };
-        QVERIFY(probeHttp(portA).contains("200 OK"));
-        QVERIFY(probeHttp(portB).contains("200 OK"));
+        for (const auto& [port, service] : expected) {
+            QNetworkRequest request(QUrl(QStringLiteral("http://127.0.0.1:%1/health").arg(port)));
+            request.setRawHeader("Connection", "close");
+            auto* reply = http.get(request);
+            QTRY_VERIFY_WITH_TIMEOUT(reply->isFinished(), 5000);
+            QVERIFY2(reply->error() == QNetworkReply::NoError, qPrintable(reply->errorString()));
+            QCOMPARE(reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt(), 200);
+            const auto response = QJsonDocument::fromJson(reply->readAll()).object();
+            QCOMPARE(response.value(QStringLiteral("service")).toString(), service);
+            reply->deleteLater();
+        }
 
         mgr.stopAllServices();
         QVERIFY(!mgr.neteaseRunning());

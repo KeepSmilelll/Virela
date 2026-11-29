@@ -1091,21 +1091,15 @@ void StreamCacheManager::requestSessionRange(const std::shared_ptr<StreamCacheSe
     if (!worker_) return;
     QMetaObject::invokeMethod(
         worker_,
-        "startRangeTransfer",
+        &StreamNetworkWorker::startRangeTransfer,
         Qt::QueuedConnection,
-        Q_ARG(QString, session->cacheKey_),
-        Q_ARG(std::shared_ptr<virela::StreamCacheSession>, session),
-        Q_ARG(QUrl, session->url_),
-        Q_ARG(QString, session->cookie_),
-        Q_ARG(qint64, static_cast<qint64>(startOffset)),
-        Q_ARG(qint64, static_cast<qint64>(endOffset)),
-        Q_ARG(quint64, generation),
-        Q_ARG(int, 0));
+        session->cacheKey_, session, session->url_, session->cookie_,
+        startOffset, endOffset, generation, 0);
 }
 
 void StreamCacheManager::cancelSessionNetwork(const QString& cacheKey) {
     if (!worker_) return;
-    QMetaObject::invokeMethod(worker_, "cancelTransfer", Qt::QueuedConnection, Q_ARG(QString, cacheKey));
+    QMetaObject::invokeMethod(worker_, &StreamNetworkWorker::cancelTransfer, Qt::QueuedConnection, cacheKey);
 }
 
 void StreamCacheManager::onSessionCompletedInternal(const QString& cacheKey,
@@ -1325,14 +1319,9 @@ BlockingHttpResult StreamCacheManager::runBlockingHttpGet(const QUrl& url,
     auto waitState = std::make_shared<BlockingHttpWait>();
     QMetaObject::invokeMethod(
         worker_,
-        "performBlockingGet",
+        &StreamNetworkWorker::performBlockingGet,
         Qt::QueuedConnection,
-        Q_ARG(QUrl, url),
-        Q_ARG(QString, cookie),
-        Q_ARG(int, timeoutMs),
-        Q_ARG(bool, followRedirects),
-        Q_ARG(int, 0),
-        Q_ARG(std::shared_ptr<virela::BlockingHttpWait>, waitState));
+        url, cookie, timeoutMs, followRedirects, 0, waitState);
 
     std::unique_lock<std::mutex> lock(waitState->mutex);
     while (!waitState->done) {

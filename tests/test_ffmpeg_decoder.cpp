@@ -234,10 +234,13 @@ private slots:
         QCOMPARE(static_cast<int>(AV_VERSION_MAJOR(avfVer)), LIBAVFORMAT_VERSION_MAJOR);
         QCOMPARE(static_cast<int>(AV_VERSION_MAJOR(avuVer)), LIBAVUTIL_VERSION_MAJOR);
         QCOMPARE(static_cast<int>(AV_VERSION_MAJOR(swrVer)), LIBSWRESAMPLE_VERSION_MAJOR);
+#ifdef Q_OS_WIN
+        // The Windows portable build ships FFmpeg 9. Native Linux/macOS use the configured SDK.
         QVERIFY2(AV_VERSION_MAJOR(avcVer) >= 63, "Expected FFmpeg 9.x (libavcodec >= 63)");
         QVERIFY2(AV_VERSION_MAJOR(avfVer) >= 63, "Expected FFmpeg 9.x (libavformat >= 63)");
         QVERIFY2(AV_VERSION_MAJOR(avuVer) >= 61, "Expected FFmpeg 9.x (libavutil >= 61)");
         QVERIFY2(AV_VERSION_MAJOR(swrVer) >= 7,  "Expected FFmpeg 9.x (libswresample >= 7)");
+#endif
     }
     void probeAndDecodeFlacWithReplayGain() {
         QTemporaryDir dir;

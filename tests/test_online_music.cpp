@@ -1488,32 +1488,36 @@ private slots:
             QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
             f.write(
                 "const http = require('http');\n"
+                "const fs = require('fs');\n"
                 "const host = process.env.HOST || '127.0.0.1';\n"
                 "const port = Number(process.env.PORT || 3000);\n"
                 "const s = http.createServer((req, res) => {\n"
+                "  fs.writeFileSync('request', req.url);\n"
                 "  res.writeHead(200, {'Content-Type': 'application/json'});\n"
                 "  res.end('{\"ok\":true,\"service\":\"ncm\"}');\n"
                 "});\n"
                 "const bye = () => s.close(() => process.exit(0));\n"
                 "process.on('SIGTERM', bye); process.on('SIGINT', bye);\n"
                 "if (process.env.VIRELA_MANAGED === '1') { process.stdin.resume(); process.stdin.on('end', bye); process.stdin.on('close', bye); }\n"
-                "s.listen(port, host);\n");
+                "s.listen(port, host, () => fs.writeFileSync('ready', String(s.address().port)));\n");
         }
         {
             QFile f(QDir(metDir).filePath(QStringLiteral("server.mjs")));
             QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
             f.write(
                 "import http from 'node:http';\n"
+                "import fs from 'node:fs';\n"
                 "const host = process.env.HOST || '127.0.0.1';\n"
                 "const port = Number(process.env.PORT || 3001);\n"
                 "const s = http.createServer((req, res) => {\n"
+                "  fs.writeFileSync('request', req.url);\n"
                 "  res.writeHead(200, {'Content-Type': 'application/json'});\n"
                 "  res.end('{\"ok\":true,\"service\":\"met\"}');\n"
                 "});\n"
                 "const bye = () => s.close(() => process.exit(0));\n"
                 "process.on('SIGTERM', bye); process.on('SIGINT', bye);\n"
                 "if (process.env.VIRELA_MANAGED === '1') { process.stdin.resume(); process.stdin.on('end', bye); process.stdin.on('close', bye); }\n"
-                "s.listen(port, host);\n");
+                "s.listen(port, host, () => fs.writeFileSync('ready', String(s.address().port)));\n");
         }
 
         AppSettings settings(dir.filePath(QStringLiteral("settings.json")));
@@ -1526,22 +1530,29 @@ private slots:
         LocalBackendManager mgr(&settings);
         mgr.startConfiguredServices();
 
-        QTRY_VERIFY_WITH_TIMEOUT(
-            LocalBackendManager::isPortAccepting(QStringLiteral("127.0.0.1"), portA, 80)
-            && LocalBackendManager::isPortAccepting(QStringLiteral("127.0.0.1"), portB, 80),
-            5000);
+        const auto readMarker = [](const QString& serviceDir, const QString& name) {
+            QFile marker(QDir(serviceDir).filePath(name));
+            return marker.open(QIODevice::ReadOnly) ? marker.readAll() : QByteArray{};
+        };
+        QTRY_COMPARE_WITH_TIMEOUT(readMarker(ncmDir, QStringLiteral("ready")), QByteArray::number(portA), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(readMarker(metDir, QStringLiteral("ready")), QByteArray::number(portB), 5000);
         QVERIFY(mgr.neteaseRunning());
         QVERIFY(mgr.metingRunning());
 
         QNetworkAccessManager http;
         http.setProxy(QNetworkProxy::NoProxy);
         const QList<std::pair<quint16, QString>> expected = {
-            {portA, QStringLiteral("ncm")}, {portB, QStringLiteral("met")}
+            {portA, ncmDir}, {portB, metDir}
         };
-        for (const auto& [port, service] : expected) {
+        for (const auto& [port, serviceDir] : expected) {
+            const QString service = port == portA ? QStringLiteral("ncm") : QStringLiteral("met");
             QNetworkRequest request(QUrl(QStringLiteral("http://127.0.0.1:%1/health").arg(port)));
             request.setRawHeader("Connection", "close");
             auto* reply = http.get(request);
+            connect(reply, &QNetworkReply::finished, reply, [reply, service] {
+                if (reply->error() != QNetworkReply::NoError) qWarning() << service << reply->errorString();
+            });
+            QTRY_COMPARE_WITH_TIMEOUT(readMarker(serviceDir, QStringLiteral("request")), QByteArray("/health"), 5000);
             QTRY_VERIFY_WITH_TIMEOUT(reply->isFinished(), 5000);
             QVERIFY2(reply->error() == QNetworkReply::NoError, qPrintable(reply->errorString()));
             QCOMPARE(reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt(), 200);

@@ -48,10 +48,12 @@ jobs:
         run: cmake --preset ${{ matrix.preset }} -DCMAKE_PREFIX_PATH="$QT_ROOT_DIR"
 
       - name: Build
+        id: build
         run: cmake --build --preset ${{ matrix.preset }} --parallel
 
       - name: Test
         run: ctest --preset ${{ matrix.preset }} --output-on-failure
 
       - name: Smoke test
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: ${{ matrix.executable }} --smoke-test-exit

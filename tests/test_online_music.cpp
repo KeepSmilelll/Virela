@@ -1534,8 +1534,16 @@ private slots:
             QFile marker(QDir(serviceDir).filePath(name));
             return marker.open(QIODevice::ReadOnly) ? marker.readAll() : QByteArray{};
         };
-        QTRY_COMPARE_WITH_TIMEOUT(readMarker(ncmDir, QStringLiteral("ready")), QByteArray::number(portA), 5000);
-        QTRY_COMPARE_WITH_TIMEOUT(readMarker(metDir, QStringLiteral("ready")), QByteArray::number(portB), 5000);
+        const auto waitForListener = [&](const QString& serviceDir, quint16 port) {
+            return QTest::qWaitFor([&] {
+                return readMarker(serviceDir, QStringLiteral("ready")) == QByteArray::number(port);
+            });
+        };
+        const auto backendStatus = [&] {
+            return mgr.statusText() + QStringLiteral(" / ") + mgr.lastError();
+        };
+        QVERIFY2(waitForListener(ncmDir, portA), qPrintable(backendStatus()));
+        QVERIFY2(waitForListener(metDir, portB), qPrintable(backendStatus()));
         QVERIFY(mgr.neteaseRunning());
         QVERIFY(mgr.metingRunning());
 

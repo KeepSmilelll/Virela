@@ -109,11 +109,12 @@ bool LocalBackendManager::isPortAccepting(const QString& host, quint16 port, int
     if (port == 0) return false;
     QTcpSocket probe;
     probe.connectToHost(host.isEmpty() ? QStringLiteral("127.0.0.1") : host, port);
-    const bool connected = probe.waitForConnected(timeoutMs);
-    if (connected) {
-        probe.disconnectFromHost();
-    }
-    return connected;
+    if (!probe.waitForConnected(timeoutMs)) return false;
+    // An unused loopback destination can become the probe's own ephemeral port.
+    const bool selfConnected = probe.localPort() == probe.peerPort()
+        && probe.localAddress() == probe.peerAddress();
+    probe.disconnectFromHost();
+    return !selfConnected;
 }
 
 void LocalBackendManager::ensureJobObject() {

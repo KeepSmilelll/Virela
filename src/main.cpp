@@ -225,7 +225,12 @@ int main(int argc, char* argv[]) {
     const QDir profile(dataDir);
     const auto profileHash = QCryptographicHash::hash(profile.canonicalPath().toUtf8(),
                                                      QCryptographicHash::Sha256).toHex();
+#ifdef Q_OS_MACOS
+    // Darwin's Unix socket path also includes Qt's temporary directory components.
+    const QString serverName = QStringLiteral("virela-") + QString::fromLatin1(profileHash.left(32));
+#else
     const QString serverName = QStringLiteral("virela-") + QString::fromLatin1(profileHash);
+#endif
     QLockFile instanceLock(profile.filePath(QStringLiteral("instance.lock")));
     instanceLock.setStaleLockTime(0);
     if (!instanceLock.tryLock(0)) {

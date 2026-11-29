@@ -15,13 +15,28 @@ permissions:
   contents: write
 
 jobs:
+  build-windows:
+    uses: ./.github/workflows/build-windows.yml
+    permissions:
+      contents: read
+    with:
+      ref: refs/tags/${{ inputs.tag || github.ref_name }}
+
   publish-release:
+    needs: build-windows
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          ref: refs/tags/${{ inputs.tag || github.ref_name }}
+
+      - name: Download the tested Win64 build
+        uses: actions/download-artifact@v4
+        with:
+          name: Virela-win64-msvc
+          path: artifact
 
       - name: Package Win64 portable zip and checksums
         shell: bash
@@ -29,10 +44,12 @@ jobs:
           TAG_NAME: ${{ inputs.tag || github.ref_name }}
         run: |
           set -euo pipefail
-          test -f "release/Virela-win64/Virela.exe"
+          package_dir="$(mktemp -d)"
+          unzip -q artifact/Virela-win64-msvc.zip -d "$package_dir/Virela-win64"
+          test -f "$package_dir/Virela-win64/Virela.exe"
           ZIP_NAME="Virela-${TAG_NAME}-win64-portable.zip"
           SUM_NAME="Virela-${TAG_NAME}-SHA256SUMS.txt"
-          (cd release && zip -qr "../${ZIP_NAME}" Virela-win64)
+          (cd "$package_dir" && zip -qr "$GITHUB_WORKSPACE/$ZIP_NAME" Virela-win64)
           sha256sum "${ZIP_NAME}" > "${SUM_NAME}"
           git for-each-ref --format='%(contents)' "refs/tags/${TAG_NAME}" > release_notes.md || true
           echo "TAG_NAME=${TAG_NAME}" >> "$GITHUB_ENV"

@@ -189,7 +189,7 @@ int main(int argc, char* argv[]) {
     // Strict 4 MB QPixmapCache ceiling (down from Qt's 10 MB default) to cap startup RSS
     QPixmapCache::setCacheLimit(4096);
     app.setApplicationName(QStringLiteral("Virela"));
-    app.setApplicationVersion(QStringLiteral("1.0.1"));
+    app.setApplicationVersion(QStringLiteral("1.0.2"));
     app.setOrganizationName(QStringLiteral("Virela"));
     const QPixmap icon(QStringLiteral(":/resources/virela.png"));
     app.setWindowIcon(icon.isNull() ? QIcon(QStringLiteral(":/resources/virela.ico")) : QIcon(icon));

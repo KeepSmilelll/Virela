@@ -84,6 +84,7 @@ TrackInfo readTrackRow(sqlite3_stmt* s) {
     t.remoteAlbumId = colText(s, 37);
     t.remoteArtistId = colText(s, 38);
     t.coverUrl = colText(s, 39);
+    t.remoteSource = colText(s, 40);
     if (t.source != QStringLiteral("local")) {
         t.filePath.clear();
     }
@@ -98,7 +99,7 @@ constexpr const char* kSelectTrackColumns =
     "t.rg_album_gain, t.rg_album_peak, t.has_rg_track, t.has_rg_album, "
     "t.cover_hash, t.file_size, t.file_mtime, t.is_favorite, t.play_count, "
     "t.last_played_at, t.added_at, t.source, t.remote_id, t.remote_album_id, "
-    "t.remote_artist_id, t.cover_url ";
+    "t.remote_artist_id, t.cover_url, t.remote_source ";
 
 QString syntheticOnlineFilePath(const QString& source, const QString& remoteId) {
     const QString src = source.trimmed().isEmpty() ? QStringLiteral("netease") : source.trimmed();
@@ -200,6 +201,7 @@ bool LibraryDatabase::initSchema() {
             added_at INTEGER NOT NULL DEFAULT 0,
             source TEXT NOT NULL DEFAULT 'local',
             remote_id TEXT NOT NULL DEFAULT '',
+            remote_source TEXT NOT NULL DEFAULT '',
             remote_album_id TEXT NOT NULL DEFAULT '',
             remote_artist_id TEXT NOT NULL DEFAULT '',
             cover_url TEXT NOT NULL DEFAULT '',
@@ -290,6 +292,7 @@ bool LibraryDatabase::initSchema() {
     static constexpr ColMigration kMigrations[] = {
         {"source",           "ALTER TABLE tracks ADD COLUMN source TEXT NOT NULL DEFAULT 'local';"},
         {"remote_id",        "ALTER TABLE tracks ADD COLUMN remote_id TEXT NOT NULL DEFAULT '';"},
+        {"remote_source",    "ALTER TABLE tracks ADD COLUMN remote_source TEXT NOT NULL DEFAULT '';"},
         {"remote_album_id",  "ALTER TABLE tracks ADD COLUMN remote_album_id TEXT NOT NULL DEFAULT '';"},
         {"remote_artist_id", "ALTER TABLE tracks ADD COLUMN remote_artist_id TEXT NOT NULL DEFAULT '';"},
         {"cover_url",        "ALTER TABLE tracks ADD COLUMN cover_url TEXT NOT NULL DEFAULT '';"}
@@ -322,7 +325,7 @@ bool LibraryDatabase::upsertTracksBatch(QVector<TrackInfo>& tracks, bool respect
             channels, codec, format_badge, is_dsd,
             rg_track_gain, rg_track_peak, rg_album_gain, rg_album_peak,
             has_rg_track, has_rg_album, cover_hash, file_size, file_mtime, added_at,
-            source, remote_id
+            source, remote_id, remote_source
         ) SELECT
             ?1, ?2, ?3, ?4, ?5,
             ?6, ?7, ?8, ?9, ?10, ?11,
@@ -330,13 +333,14 @@ bool LibraryDatabase::upsertTracksBatch(QVector<TrackInfo>& tracks, bool respect
             ?18, ?19, ?20, ?21,
             ?22, ?23, ?24, ?25,
             ?26, ?27, ?28, ?29, ?30, ?31,
-            'local', ?32
+            'local', ?32, ?34
         WHERE ?33 = 0
             OR NOT EXISTS (SELECT 1 FROM excluded_local_tracks WHERE file_path = ?1 AND start_ms = ?4)
             OR EXISTS (SELECT 1 FROM tracks WHERE file_path = ?1 AND start_ms = ?4 AND source = 'local')
         ON CONFLICT(file_path, start_ms) DO UPDATE SET
             source='local',
             remote_id=CASE WHEN excluded.remote_id != '' THEN excluded.remote_id ELSE tracks.remote_id END,
+            remote_source=CASE WHEN excluded.remote_source != '' THEN excluded.remote_source ELSE tracks.remote_source END,
             is_cue=excluded.is_cue,
             cue_path=excluded.cue_path,
             end_ms=excluded.end_ms,
@@ -414,6 +418,7 @@ bool LibraryDatabase::upsertTracksBatch(QVector<TrackInfo>& tracks, bool respect
             sqlite3_bind_int64(stmt.get(), 31, t.addedAt > 0 ? t.addedAt : now);
             bindText(stmt.get(), 32, t.remoteId);
             sqlite3_bind_int(stmt.get(), 33, respectExclusions);
+            bindText(stmt.get(), 34, t.remoteSource);
 
             if (sqlite3_step(stmt.get()) == SQLITE_ROW) {
                 t.id = sqlite3_column_int64(stmt.get(), 0);
@@ -839,16 +844,19 @@ bool LibraryDatabase::clearRecentlyPlayed() {
     return execSql("UPDATE tracks SET last_played_at = 0 WHERE last_played_at > 0;");
 }
 
-int64_t LibraryDatabase::findUpgradedLocalIdLocked(const QString& remoteId) const {
+int64_t LibraryDatabase::findUpgradedLocalIdLocked(const QString& remoteId, const QString& source) const {
     if (!db_ || remoteId.trimmed().isEmpty()) return -1;
     sqlite3_stmt* raw = nullptr;
     if (sqlite3_prepare_v2(db_,
-                           "SELECT id FROM tracks WHERE source = 'local' AND remote_id = ?1 LIMIT 1;",
+                           "SELECT id FROM tracks WHERE source = 'local' AND remote_id = ?1 "
+                           "AND (remote_source = ?2 OR (remote_source IN ('', 'netease', 'meting') "
+                           "AND ?2 IN ('netease', 'meting'))) LIMIT 1;",
                            -1, &raw, nullptr) != SQLITE_OK) {
         return -1;
     }
     StmtGuard s(raw);
     bindText(s.get(), 1, remoteId.trimmed());
+    bindText(s.get(), 2, source);
     if (sqlite3_step(s.get()) == SQLITE_ROW) {
         return sqlite3_column_int64(s.get(), 0);
     }
@@ -862,7 +870,7 @@ int64_t LibraryDatabase::upsertOnlineTrackLocked(const TrackInfo& track) {
     const QString rid = track.remoteId.trimmed();
 
     // If this remote track was already upgraded to a local lossless file, reuse that row id
-    const int64_t upgradedId = findUpgradedLocalIdLocked(rid);
+    const int64_t upgradedId = findUpgradedLocalIdLocked(rid, src);
     if (upgradedId >= 0) {
         return upgradedId;
     }
@@ -871,11 +879,11 @@ int64_t LibraryDatabase::upsertOnlineTrackLocked(const TrackInfo& track) {
         INSERT INTO tracks (
             file_path, start_ms, title, artist, album, album_artist,
             duration_ms, format_badge, source, remote_id,
-            remote_album_id, remote_artist_id, cover_url, added_at
+            remote_album_id, remote_artist_id, cover_url, added_at, cover_hash
         ) VALUES (
             ?1, 0, ?2, ?3, ?4, ?5,
             ?6, ?7, ?8, ?9,
-            ?10, ?11, ?12, ?13
+            ?10, ?11, ?12, ?13, ?14
         )
         ON CONFLICT(file_path, start_ms) DO UPDATE SET
             title=CASE WHEN excluded.title != '' THEN excluded.title ELSE tracks.title END,
@@ -888,7 +896,8 @@ int64_t LibraryDatabase::upsertOnlineTrackLocked(const TrackInfo& track) {
             remote_id=excluded.remote_id,
             remote_album_id=CASE WHEN excluded.remote_album_id != '' THEN excluded.remote_album_id ELSE tracks.remote_album_id END,
             remote_artist_id=CASE WHEN excluded.remote_artist_id != '' THEN excluded.remote_artist_id ELSE tracks.remote_artist_id END,
-            cover_url=CASE WHEN excluded.cover_url != '' THEN excluded.cover_url ELSE tracks.cover_url END
+            cover_url=CASE WHEN excluded.cover_url != '' THEN excluded.cover_url ELSE tracks.cover_url END,
+            cover_hash=CASE WHEN excluded.cover_hash != '' THEN excluded.cover_hash ELSE tracks.cover_hash END
         RETURNING id;
     )SQL";
 
@@ -912,6 +921,7 @@ int64_t LibraryDatabase::upsertOnlineTrackLocked(const TrackInfo& track) {
     bindText(s.get(), 11, track.remoteArtistId);
     bindText(s.get(), 12, track.coverUrl);
     sqlite3_bind_int64(s.get(), 13, now);
+    bindText(s.get(), 14, track.coverHash);
 
     if (sqlite3_step(s.get()) == SQLITE_ROW) {
         return sqlite3_column_int64(s.get(), 0);
@@ -943,16 +953,37 @@ bool LibraryDatabase::findOnlineTrack(const QString& source, const QString& remo
     return false;
 }
 
-bool LibraryDatabase::findLocalTrackByRemoteId(const QString& remoteId, TrackInfo& out) const {
+bool LibraryDatabase::updateOnlineTrackCoverHash(const QString& source, const QString& remoteId, const QString& coverHash) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const QString src = source.trimmed().isEmpty() ? QStringLiteral("netease") : source.trimmed();
+    const QString rid = remoteId.trimmed();
+    if (!db_ || rid.isEmpty() || coverHash.isEmpty() || src == QStringLiteral("local")) return false;
+    static constexpr const char* sql =
+        "UPDATE tracks SET cover_hash = ?3 WHERE remote_id = ?1 AND cover_hash != ?3 "
+        "AND (source = ?2 OR (source = 'local' AND cover_hash = '' "
+        "AND (remote_source = ?2 OR (remote_source IN ('', 'netease', 'meting') AND ?2 IN ('netease', 'meting')))));";
+    sqlite3_stmt* raw = nullptr;
+    if (sqlite3_prepare_v2(db_, sql, -1, &raw, nullptr) != SQLITE_OK) return false;
+    StmtGuard statement(raw);
+    bindText(statement.get(), 1, rid);
+    bindText(statement.get(), 2, src);
+    bindText(statement.get(), 3, coverHash);
+    return sqlite3_step(statement.get()) == SQLITE_DONE && sqlite3_changes(db_) > 0;
+}
+
+bool LibraryDatabase::findLocalTrackByRemoteId(const QString& remoteId, TrackInfo& out, const QString& source) const {
     std::lock_guard<std::mutex> lock(mutex_);
     if (!db_ || remoteId.trimmed().isEmpty()) return false;
     const QString sql = QString::fromLatin1(kSelectTrackColumns)
-        + QStringLiteral("FROM tracks t WHERE t.source = 'local' AND t.remote_id = ?1 LIMIT 1;");
+        + QStringLiteral("FROM tracks t WHERE t.source = 'local' AND t.remote_id = ?1 "
+                         "AND (?2 = '' OR remote_source = ?2 "
+                         "OR (remote_source IN ('', 'netease', 'meting') AND ?2 IN ('netease', 'meting'))) LIMIT 1;");
     sqlite3_stmt* raw = nullptr;
     const QByteArray utf8 = sql.toUtf8();
     if (sqlite3_prepare_v2(db_, utf8.constData(), -1, &raw, nullptr) != SQLITE_OK) return false;
     StmtGuard s(raw);
     bindText(s.get(), 1, remoteId.trimmed());
+    bindText(s.get(), 2, source);
     if (sqlite3_step(s.get()) == SQLITE_ROW) {
         out = readTrackRow(s.get());
         return true;
@@ -967,7 +998,9 @@ bool LibraryDatabase::isOnlineTrackFavorite(const QString& source, const QString
     sqlite3_stmt* raw = nullptr;
     if (sqlite3_prepare_v2(
             db_,
-            "SELECT is_favorite FROM tracks WHERE remote_id = ?1 AND (source = ?2 OR source = 'local') "
+            "SELECT is_favorite FROM tracks WHERE remote_id = ?1 "
+            "AND (source = ?2 OR (source = 'local' "
+            "AND (remote_source = ?2 OR (remote_source IN ('', 'netease', 'meting') AND ?2 IN ('netease', 'meting'))))) "
             "ORDER BY is_favorite DESC LIMIT 1;",
             -1, &raw, nullptr) != SQLITE_OK) {
         return false;
@@ -1019,6 +1052,7 @@ bool LibraryDatabase::upgradeOnlineTrackToLocal(const QString& source, const QSt
     const QString rid = remoteId.trimmed();
     localTrack.source = QStringLiteral("local");
     localTrack.remoteId = rid;
+    localTrack.remoteSource = rid.isEmpty() ? QString() : src;
 
     if (rid.isEmpty()) {
         return upsertTrack(localTrack);
@@ -1141,6 +1175,7 @@ bool LibraryDatabase::upgradeOnlineTrackToLocal(const QString& source, const QSt
                     file_size=?29,
                     file_mtime=?30,
                     remote_id=?31,
+                    remote_source=?36,
                     is_favorite=?32,
                     play_count=?33,
                     last_played_at=?34
@@ -1190,6 +1225,7 @@ bool LibraryDatabase::upgradeOnlineTrackToLocal(const QString& source, const QSt
                 sqlite3_bind_int(sUp.get(), 33, mergedPlays);
                 sqlite3_bind_int64(sUp.get(), 34, mergedLastPlayed);
                 sqlite3_bind_int64(sUp.get(), 35, onlineId);
+                bindText(sUp.get(), 36, src);
                 updated = (sqlite3_step(sUp.get()) == SQLITE_DONE);
             }
             if (!updated || !execSql("COMMIT;")) {

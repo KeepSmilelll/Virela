@@ -76,12 +76,13 @@ struct TrackInfo {
     QString embeddedLyrics;
 
     // Online music identity & display metadata (queue stores source + remoteId; stream URL is resolved on demand)
-    QString source = QStringLiteral("local"); // "local" | "netease" | "meting"
+    QString source = QStringLiteral("local"); // "local" | "netease" | "meting" | "tencent"
     QString remoteId;
     QString remoteAlbumId;
     QString remoteArtistId;
     QString coverUrl;
     QString audioQuality;
+    QString remoteSource; // Provider of a downloaded local track.
 
     bool isOnline() const noexcept {
         return !source.isEmpty() && source != QStringLiteral("local") && !remoteId.isEmpty();

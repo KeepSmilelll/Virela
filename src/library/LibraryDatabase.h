@@ -92,9 +92,10 @@ public:
     bool clearRecentlyPlayed();
 
     // Cross-source online tracks, favorites, playback stats & local upgrade
+    bool updateOnlineTrackCoverHash(const QString& source, const QString& remoteId, const QString& coverHash);
     int64_t upsertOnlineTrack(const TrackInfo& track);
     bool findOnlineTrack(const QString& source, const QString& remoteId, TrackInfo& out) const;
-    bool findLocalTrackByRemoteId(const QString& remoteId, TrackInfo& out) const;
+    bool findLocalTrackByRemoteId(const QString& remoteId, TrackInfo& out, const QString& source = {}) const;
     bool isOnlineTrackFavorite(const QString& source, const QString& remoteId) const;
     bool setOnlineTrackFavorite(const TrackInfo& track, bool favorite, int64_t* trackIdOut = nullptr);
     bool recordOnlinePlayback(const TrackInfo& track, int64_t* trackIdOut = nullptr);
@@ -119,7 +120,7 @@ private:
     bool execSql(const char* sql) const;
     bool initSchema();
     int64_t upsertOnlineTrackLocked(const TrackInfo& track);
-    int64_t findUpgradedLocalIdLocked(const QString& remoteId) const;
+    int64_t findUpgradedLocalIdLocked(const QString& remoteId, const QString& source) const;
 
     sqlite3* db_ = nullptr;
     mutable std::mutex mutex_;

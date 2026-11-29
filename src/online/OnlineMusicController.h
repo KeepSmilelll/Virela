@@ -9,6 +9,7 @@
 #include <QSet>
 #include <QStringList>
 #include <QThreadPool>
+#include <QTimer>
 #include <QUrl>
 #include <QVariantMap>
 #include <QVector>
@@ -184,6 +185,7 @@ class OnlineMusicController : public QObject {
 
     Q_PROPERTY(bool inDetail READ inDetail NOTIFY detailChanged)
     Q_PROPERTY(QString detailType READ detailType NOTIFY detailChanged)
+    Q_PROPERTY(QString detailSource READ detailSource NOTIFY detailChanged)
     Q_PROPERTY(QString detailRemoteId READ detailRemoteId NOTIFY detailChanged)
     Q_PROPERTY(QString detailTitle READ detailTitle NOTIFY detailChanged)
     Q_PROPERTY(QString detailSubtitle READ detailSubtitle NOTIFY detailChanged)
@@ -241,6 +243,7 @@ public:
 
     bool inDetail() const { return inDetail_; }
     QString detailType() const { return detailType_; }
+    QString detailSource() const { return detailSource_; }
     QString detailRemoteId() const { return detailRemoteId_; }
     QString detailTitle() const { return detailTitle_; }
     QString detailSubtitle() const { return detailSubtitle_; }
@@ -272,6 +275,7 @@ public:
     // Search & Playlist URL/ID parsing
     Q_INVOKABLE void search(const QString& query, const QString& type = {});
     Q_INVOKABLE void parseAndOpenPlaylist(const QString& playlistIdOrUrl);
+    Q_INVOKABLE QString detectPlaylistLinkSource(const QString& input) const;
     Q_INVOKABLE QString detectPlaylistLinkId(const QString& input) const;
 
     // Drill-down views
@@ -288,10 +292,12 @@ public:
                                   const QString& title = {},
                                   const QString& creator = {},
                                   const QString& coverUrl = {},
-                                  const QString& description = {});
+                                  const QString& description = {},
+                                  const QString& source = QStringLiteral("netease"));
     Q_INVOKABLE void closeDetail();
 
     // Playback queue actions
+    Q_INVOKABLE void playPlaylistById(const QString& playlistId, const QString& source = QStringLiteral("netease"));
     Q_INVOKABLE void playSongAt(int index);
     Q_INVOKABLE void playNextSongAt(int index);
     Q_INVOKABLE void enqueueSongAt(int index);
@@ -310,7 +316,7 @@ public:
     Q_INVOKABLE void downloadSongAt(int index);
     Q_INVOKABLE void downloadDetailAt(int index);
     Q_INVOKABLE void downloadNewSongAt(int index);
-    Q_INVOKABLE void downloadAllDetail();
+    Q_INVOKABLE void downloadSelectedDetail(const QList<int>& indices);
     Q_INVOKABLE void downloadCurrentTrack();
     Q_INVOKABLE void retryDownload(const QString& trackKey);
     Q_INVOKABLE void clearFinishedDownloads();
@@ -392,6 +398,12 @@ private:
     quint64 searchSeq_ = 0;
     quint64 detailSeq_ = 0;
     quint64 discoverSeq_ = 0;
+    quint64 quickPlaySeq_ = 0;
+    QTimer discoverRetryTimer_;
+    int discoverRetries_ = 0;
+    bool discoverStartup_ = true;
+    bool localNeteaseRunning_ = false;
+    bool discoverRetryOnReady_ = false;
 
     QVariantList hotSearches_;
     bool discoverLoading_ = false;
@@ -401,6 +413,7 @@ private:
 
     bool inDetail_ = false;
     QString detailType_;
+    QString detailSource_ = QStringLiteral("netease");
     QString detailRemoteId_;
     QString detailTitle_;
     QString detailSubtitle_;

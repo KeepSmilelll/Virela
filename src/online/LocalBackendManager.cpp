@@ -8,6 +8,8 @@
 #include <QStandardPaths>
 #include <QTcpSocket>
 #include <QUrl>
+#include <QVersionNumber>
+#include <algorithm>
 
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
@@ -48,12 +50,29 @@ QString LocalBackendManager::findNodeExecutable() {
         QStringLiteral("D:/nodejs/node.exe"),
         QStringLiteral("C:/Program Files/nodejs/node.exe")
     };
-    for (const QString& cand : candidates) {
-        if (!cand.isEmpty() && QFileInfo::exists(cand)) {
-            return cand;
-        }
+#else
+    const QDir home = QDir::home();
+    QStringList candidates = {
+        QStringLiteral("/opt/homebrew/bin/node"),
+        QStringLiteral("/usr/local/bin/node"),
+        QStringLiteral("/usr/bin/node"),
+        home.filePath(QStringLiteral(".volta/bin/node")),
+        home.filePath(QStringLiteral(".asdf/shims/node")),
+        home.filePath(QStringLiteral(".local/share/fnm/aliases/default/bin/node"))
+    };
+    const QDir nvm(home.filePath(QStringLiteral(".nvm/versions/node")));
+    QStringList versions = nvm.entryList(QDir::Dirs | QDir::NoDotAndDotDot);
+    std::sort(versions.begin(), versions.end(), [](const QString& a, const QString& b) {
+        return QVersionNumber::fromString(a.mid(1)) > QVersionNumber::fromString(b.mid(1));
+    });
+    for (const QString& version : versions) {
+        candidates.append(nvm.filePath(version + QStringLiteral("/bin/node")));
     }
 #endif
+    for (const QString& candidate : candidates) {
+        const QFileInfo info(candidate);
+        if (info.isFile() && info.isExecutable()) return candidate;
+    }
     return {};
 }
 

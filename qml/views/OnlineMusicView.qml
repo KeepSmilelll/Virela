@@ -11,6 +11,16 @@ Item {
     required property var lib
     required property bool neteaseConfigured
     property int localMatchCount: 0
+    property bool selectingDownloads: false
+
+    onSelectingDownloadsChanged: if (selectingDownloads) forceActiveFocus()
+    Keys.onShortcutOverride: (event) => {
+        if (root.selectingDownloads && event.key === Qt.Key_Escape) event.accepted = true
+    }
+    Keys.onEscapePressed: (event) => {
+        event.accepted = root.selectingDownloads
+        if (root.selectingDownloads) root.selectingDownloads = false
+    }
 
     signal openSettingsRequested()
     signal openLocalRequested()
@@ -56,7 +66,7 @@ Item {
         if (!list || root.onlineCtrl.detailType !== "playlist") return false
         const rid = root.onlineCtrl.detailRemoteId
         for (let i = 0; i < list.length; ++i) {
-            if (list[i].remoteId === rid) return true
+            if (list[i].source === root.onlineCtrl.detailSource && list[i].remoteId === rid) return true
         }
         return false
     }
@@ -70,32 +80,9 @@ Item {
     Connections {
         target: root.onlineCtrl
         function onBackendConfigChanged() {
-            if (root.neteaseConfigured) {
+            if (root.onlineCtrl.neteaseConfigured) {
                 root.onlineCtrl.ensureDiscoverLoaded()
             }
-        }
-    }
-
-    component StyledMenuItem: MenuItem {
-        id: mi
-        implicitHeight: 32
-        implicitWidth: 196
-
-        contentItem: Text {
-            leftPadding: 10
-            rightPadding: 10
-            text: mi.text
-            color: mi.highlighted ? DesignTokens.accent : DesignTokens.textPrimary
-            font.family: DesignTokens.fontFamily
-            font.pixelSize: 12
-            font.weight: mi.highlighted ? Font.DemiBold : Font.Normal
-            verticalAlignment: Text.AlignVCenter
-            elide: Text.ElideRight
-        }
-
-        background: Rectangle {
-            radius: DesignTokens.radiusSm
-            color: mi.highlighted ? DesignTokens.surfaceSelected : "transparent"
         }
     }
 
@@ -146,6 +133,8 @@ Item {
         required property string trackKey
         required property string downloadStatus
         property bool detailMode: false
+        property var selection: null
+        readonly property bool selected: selection !== null && selection.contains(index)
 
         readonly property bool isCurrent: root.controller.trackIsOnline
             && root.controller.trackKey === tRow.trackKey
@@ -156,7 +145,7 @@ Item {
         width: ListView.view ? ListView.view.width : 540
         height: 48
         radius: DesignTokens.radiusSm
-        color: isCurrent
+        color: isCurrent || selected
             ? DesignTokens.surfaceSelected
             : (hovered ? DesignTokens.surfaceHover : "transparent")
         border.width: isCurrent ? 1 : 0
@@ -178,14 +167,17 @@ Item {
             id: rowMa
             anchors.fill: parent
             hoverEnabled: true
-            acceptedButtons: Qt.LeftButton | Qt.RightButton
+            acceptedButtons: tRow.selection ? Qt.LeftButton : Qt.LeftButton | Qt.RightButton
             cursorShape: Qt.PointingHandCursor
             onDoubleClicked: {
+                if (tRow.selection) return
                 if (tRow.detailMode) root.onlineCtrl.playDetailAt(tRow.index)
                 else root.onlineCtrl.playSongAt(tRow.index)
             }
             onClicked: (mouse) => {
-                if (mouse.button === Qt.RightButton) {
+                if (tRow.selection) {
+                    tRow.selection.toggle(tRow.index)
+                } else if (mouse.button === Qt.RightButton) {
                     const mdl = tRow.detailMode ? root.onlineCtrl.detailTracksModel : root.onlineCtrl.songsModel
                     songContextMenu.openFor(tRow.index, tRow.detailMode ? "detail" : "songs", mdl.trackMapAt(tRow.index))
                 }
@@ -204,7 +196,7 @@ Item {
 
                 NowPlayingBars {
                     anchors.centerIn: parent
-                    visible: tRow.isCurrent && tRow.ListView.view !== null
+                    visible: !tRow.selection && tRow.isCurrent && tRow.ListView.view !== null
                         && tRow.y + tRow.height > tRow.ListView.view.contentY
                         && tRow.y < tRow.ListView.view.contentY + tRow.ListView.view.height
                     controller: root.controller
@@ -213,12 +205,22 @@ Item {
 
                 Text {
                     anchors.centerIn: parent
-                    visible: !tRow.isCurrent
+                    visible: !tRow.selection && !tRow.isCurrent
                     text: String(tRow.index + 1).padStart(2, "0")
                     color: DesignTokens.textTertiary
                     font.family: DesignTokens.fontFamily
                     font.pixelSize: 11
                     font.features: ({ "tnum": 1 })
+                }
+
+                Loader {
+                    anchors.fill: parent
+                    active: tRow.selection !== null
+                    sourceComponent: TrackSelectionCheck {
+                        checked: tRow.selected
+                        Accessible.name: tRow.title
+                        onClicked: if (tRow.selection) tRow.selection.toggle(tRow.index)
+                    }
                 }
             }
 
@@ -252,7 +254,7 @@ Item {
 
                 Rectangle {
                     anchors.fill: parent
-                    visible: thumbMa.containsMouse
+                    visible: !tRow.selection && thumbMa.containsMouse
                     color: rowCover.visible ? Qt.rgba(0, 0, 0, 0.46) : "transparent"
 
                     IconGlyph {
@@ -267,6 +269,7 @@ Item {
                     id: thumbMa
                     anchors.fill: parent
                     z: 5
+                    enabled: !tRow.selection
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
                     onClicked: {
@@ -330,6 +333,7 @@ Item {
             }
 
             RowLayout {
+                visible: !tRow.selection
                 spacing: 2
 
                 InlineIconBtn {
@@ -477,7 +481,8 @@ Item {
         // Error Banner
         Rectangle {
             Layout.fillWidth: true
-            visible: root.onlineCtrl.backendConfigured && root.onlineCtrl.errorMessage.length > 0
+            visible: (root.onlineCtrl.backendConfigured || root.onlineCtrl.inDetail)
+                && root.onlineCtrl.errorMessage.length > 0
             implicitHeight: errTxt.implicitHeight + 16
             radius: 10
             color: Qt.rgba(0.88, 0.24, 0.30, 0.14)
@@ -753,6 +758,7 @@ Item {
                                 delegate: Rectangle {
                                     id: recCard
                                     required property var modelData
+                                    onModelDataChanged: recCov.triedHttp = false
                                     readonly property bool isOnlineItem: (modelData.source || "local") !== "local"
                                     readonly property bool isCurrent: isOnlineItem
                                         ? (root.controller.trackIsOnline && root.controller.trackKey === (modelData.trackKey || ""))
@@ -786,9 +792,18 @@ Item {
                                             Image {
                                                 id: recCov
                                                 anchors.fill: parent
-                                                source: recCard.modelData.coverHash && recCard.modelData.coverHash.length > 0
-                                                    ? ("image://cover/" + recCard.modelData.coverHash + "?size=96")
-                                                    : (recCard.modelData.coverUrl || "")
+                                                readonly property string coverSource: recCard.isCurrent && root.controller.trackCoverUrl.length > 0
+                                                    ? root.controller.trackCoverUrl
+                                                    : (recCard.modelData.coverHash
+                                                        ? "image://cover/" + recCard.modelData.coverHash + "?size=96"
+                                                        : root.onlineCtrl.sizedCoverUrl(recCard.modelData.coverUrl || "", 120))
+                                                property bool triedHttp: false
+                                                source: triedHttp ? coverSource.replace(/^https:/i, "http:") : coverSource
+                                                onCoverSourceChanged: triedHttp = false
+                                                onStatusChanged: {
+                                                    if (status === Image.Error && !triedHttp && /^https:\/\/[^/]+\.music\.126\.net\//i.test(coverSource))
+                                                        triedHttp = true
+                                                }
                                                 sourceSize: Qt.size(80, 80)
                                                 fillMode: Image.PreserveAspectCrop
                                                 asynchronous: true
@@ -797,7 +812,7 @@ Item {
                                             }
                                             IconGlyph {
                                                 anchors.centerIn: parent
-                                                visible: recCov.status !== Image.Ready && !recMa.containsMouse
+                                                visible: recCov.status !== Image.Ready && !recMa.containsMouse && !recCard.isCurrent
                                                 name: "music"
                                                 size: 16
                                                 color: DesignTokens.textTertiary
@@ -931,6 +946,7 @@ Item {
                             orientation: ListView.Horizontal
                             spacing: 12
                             clip: true
+                            reuseItems: true
                             boundsBehavior: Flickable.StopAtBounds
                             model: visible ? root.onlineCtrl.recommendedPlaylistsModel : null
                             ScrollBar.horizontal: ScrollBar { policy: ScrollBar.AsNeeded }
@@ -943,22 +959,32 @@ Item {
                                 required property string coverUrl
                                 required property int trackCount
                                 required property string description
+                                readonly property bool hovered: fPlMa.containsMouse || fPlQuickPlayMa.containsMouse
 
                                 width: root.carouselCardWidth
                                 height: root.carouselCardWidth + 58
 
                                 Rectangle {
                                     x: 0
-                                    y: fPlMa.containsMouse ? 0 : 4
+                                    y: fPlCard.hovered ? 0 : 4
                                     width: parent.width
                                     height: parent.height - 8
                                     radius: DesignTokens.radiusLg
-                                    color: fPlMa.containsMouse ? DesignTokens.surfaceCardHover : DesignTokens.stageSurfaceBg
+                                    color: fPlCard.hovered ? DesignTokens.surfaceCardHover : DesignTokens.stageSurfaceBg
                                     border.width: 1
-                                    border.color: fPlMa.containsMouse ? DesignTokens.borderHighlight : DesignTokens.hairlineBorder
-                                    Behavior on y { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
+                                    border.color: fPlCard.hovered ? DesignTokens.borderHighlight : DesignTokens.hairlineBorder
+                                    Behavior on y { NumberAnimation { duration: 190; easing.type: Easing.OutCubic } }
                                     Behavior on color { ColorAnimation { duration: 150 } }
                                     Behavior on border.color { ColorAnimation { duration: 150 } }
+
+                                    MouseArea {
+                                        id: fPlMa
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: root.onlineCtrl.openPlaylist(
+                                            fPlCard.playlistId, fPlCard.name, fPlCard.creator, fPlCard.coverUrl, fPlCard.description)
+                                    }
 
                                     ColumnLayout {
                                         anchors.fill: parent
@@ -975,12 +1001,14 @@ Item {
                                             Image {
                                                 id: fPlImg
                                                 anchors.fill: parent
-                                                source: fPlCard.coverUrl
+                                                source: root.onlineCtrl.sizedCoverUrl(fPlCard.coverUrl, root.cardCoverPx)
                                                 sourceSize: Qt.size(root.cardCoverPx, root.cardCoverPx)
                                                 fillMode: Image.PreserveAspectCrop
                                                 asynchronous: true
                                                 cache: false
                                                 visible: status === Image.Ready
+                                                scale: fPlCard.hovered ? 1.045 : 1.0
+                                                Behavior on scale { NumberAnimation { duration: 260; easing.type: Easing.OutCubic } }
                                             }
                                             IconGlyph {
                                                 anchors.centerIn: parent
@@ -997,6 +1025,55 @@ Item {
                                                 compact: true
                                                 text: qsTr("%1 tracks").arg(fPlCard.trackCount)
                                             }
+
+                                            Item {
+                                                anchors.right: parent.right
+                                                anchors.bottom: parent.bottom
+                                                anchors.margins: 8
+                                                width: 36
+                                                height: 36
+                                                z: 5
+                                                opacity: fPlCard.hovered ? 1.0 : 0.0
+                                                scale: fPlQuickPlayMa.pressed
+                                                    ? 0.90
+                                                    : (fPlQuickPlayMa.containsMouse ? 1.10 : (fPlCard.hovered ? 1.0 : 0.72))
+
+                                                Behavior on opacity { NumberAnimation { duration: 150 } }
+                                                Behavior on scale { NumberAnimation { duration: 180; easing.type: Easing.OutBack; easing.overshoot: 1.15 } }
+
+                                                Rectangle {
+                                                    anchors.fill: parent
+                                                    anchors.margins: -3
+                                                    radius: 21
+                                                    color: Qt.rgba(0, 0, 0, 0.32)
+                                                }
+
+                                                Rectangle {
+                                                    anchors.fill: parent
+                                                    radius: 18
+                                                    gradient: Gradient {
+                                                        GradientStop { position: 0.0; color: DesignTokens.accentLight }
+                                                        GradientStop { position: 1.0; color: DesignTokens.accent }
+                                                    }
+
+                                                    IconGlyph {
+                                                        anchors.centerIn: parent
+                                                        anchors.horizontalCenterOffset: 1
+                                                        name: "play"
+                                                        size: 15
+                                                        color: "#ffffff"
+                                                    }
+                                                }
+
+                                                MouseArea {
+                                                    id: fPlQuickPlayMa
+                                                    anchors.fill: parent
+                                                    enabled: fPlCard.hovered
+                                                    hoverEnabled: true
+                                                    cursorShape: Qt.PointingHandCursor
+                                                    onClicked: root.onlineCtrl.playPlaylistById(fPlCard.playlistId, "netease")
+                                                }
+                                            }
                                         }
 
                                         Text {
@@ -1012,14 +1089,6 @@ Item {
                                         }
                                     }
 
-                                    MouseArea {
-                                        id: fPlMa
-                                        anchors.fill: parent
-                                        hoverEnabled: true
-                                        cursorShape: Qt.PointingHandCursor
-                                        onClicked: root.onlineCtrl.openPlaylist(
-                                            fPlCard.playlistId, fPlCard.name, fPlCard.creator, fPlCard.coverUrl, fPlCard.description)
-                                    }
                                 }
                             }
                         }
@@ -1785,6 +1854,7 @@ Item {
             Layout.fillHeight: true
             active: root.onlineCtrl.inDetail
             visible: active
+            onActiveChanged: if (!active) root.selectingDownloads = false
             sourceComponent: ColumnLayout {
                 anchors.fill: parent
                 spacing: 12
@@ -1906,8 +1976,9 @@ Item {
                                 compact: true
                                 iconName: "download"
                                 enabled: root.onlineCtrl.detailTracksModel.count > 0
-                                text: qsTr("Download All")
-                                onClicked: root.onlineCtrl.downloadAllDetail()
+                                text: root.selectingDownloads ? qsTranslate("TracksView", "Done")
+                                    : qsTranslate("TracksView", "Select Tracks")
+                                onClicked: root.selectingDownloads = !root.selectingDownloads
                             }
 
                             VirelaButton {
@@ -1918,10 +1989,10 @@ Item {
                                 text: root.detailPlaylistPinned ? qsTr("Pinned") : qsTr("Pin to Sidebar")
                                 onClicked: {
                                     if (root.detailPlaylistPinned) {
-                                        root.lib.unpinOnlinePlaylist("netease", root.onlineCtrl.detailRemoteId)
+                                        root.lib.unpinOnlinePlaylist(root.onlineCtrl.detailSource, root.onlineCtrl.detailRemoteId)
                                     } else {
                                         root.lib.pinOnlinePlaylist(
-                                            "netease",
+                                            root.onlineCtrl.detailSource,
                                             root.onlineCtrl.detailRemoteId,
                                             root.onlineCtrl.detailTitle,
                                             root.onlineCtrl.detailSubtitle,
@@ -1933,6 +2004,26 @@ Item {
                         }
                     }
                 }
+            }
+
+            Connections {
+                target: root.onlineCtrl.detailTracksModel
+                function onModelReset() { root.selectingDownloads = false }
+            }
+
+            TrackSelectionBar {
+                id: detailSelection
+                shown: root.selectingDownloads
+                totalCount: root.onlineCtrl.detailTracksModel.count
+                selectableCount: totalCount
+                selectableIds: () => Array.from({ length: totalCount }, (_, index) => index)
+                actionIcon: "download"
+                actionText: qsTr("Download Selected (%1)").arg(selectedCount)
+                onActionRequested: (indices) => {
+                    root.selectingDownloads = false
+                    root.onlineCtrl.downloadSelectedDetail(indices)
+                }
+                onCancelRequested: root.selectingDownloads = false
             }
 
             ListView {
@@ -1948,6 +2039,7 @@ Item {
 
                 delegate: TrackListDelegate {
                     detailMode: true
+                    selection: root.selectingDownloads ? detailSelection : null
                 }
             }
             }
@@ -1956,6 +2048,7 @@ Item {
 
     Menu {
         id: songContextMenu
+        delegate: VirelaMenuItem {}
         property int targetIndex: -1
         property string targetSource: "songs" // "songs" | "detail" | "newsongs"
         property var targetTrackMap: ({})
@@ -1979,7 +2072,7 @@ Item {
             shadowEnabled: true
         }
 
-        StyledMenuItem {
+        VirelaMenuItem {
             text: qsTr("Play Now")
             onTriggered: {
                 if (songContextMenu.targetSource === "detail") root.onlineCtrl.playDetailAt(songContextMenu.targetIndex)
@@ -1987,7 +2080,7 @@ Item {
                 else root.onlineCtrl.playSongAt(songContextMenu.targetIndex)
             }
         }
-        StyledMenuItem {
+        VirelaMenuItem {
             text: qsTr("Play Next")
             onTriggered: {
                 if (songContextMenu.targetSource === "detail") root.onlineCtrl.playNextDetailAt(songContextMenu.targetIndex)
@@ -1995,7 +2088,7 @@ Item {
                 else root.onlineCtrl.playNextSongAt(songContextMenu.targetIndex)
             }
         }
-        StyledMenuItem {
+        VirelaMenuItem {
             text: qsTr("Add to Queue")
             onTriggered: {
                 if (songContextMenu.targetSource === "detail") root.onlineCtrl.enqueueDetailAt(songContextMenu.targetIndex)
@@ -2003,7 +2096,7 @@ Item {
                 else root.onlineCtrl.enqueueSongAt(songContextMenu.targetIndex)
             }
         }
-        StyledMenuItem {
+        VirelaMenuItem {
             text: songContextMenu.targetIsFav ? qsTr("Remove from Favorites") : qsTr("Add to Favorites")
             onTriggered: root.lib.toggleTrackFavorite(songContextMenu.targetTrackMap)
         }
@@ -2022,14 +2115,14 @@ Item {
 
             Repeater {
                 model: root.lib.playlists
-                StyledMenuItem {
+                VirelaMenuItem {
                     required property var modelData
                     text: modelData.name
                     onTriggered: root.lib.addTrackMapToPlaylist(modelData.id, songContextMenu.targetTrackMap)
                 }
             }
         }
-        StyledMenuItem {
+        VirelaMenuItem {
             text: qsTr("Download to Library")
             onTriggered: {
                 if (songContextMenu.targetSource === "detail") root.onlineCtrl.downloadDetailAt(songContextMenu.targetIndex)
@@ -2037,7 +2130,7 @@ Item {
                 else root.onlineCtrl.downloadSongAt(songContextMenu.targetIndex)
             }
         }
-        StyledMenuItem {
+        VirelaMenuItem {
             text: qsTr("Track Technical Info")
             onTriggered: root.inspectTrack(songContextMenu.targetTrackMap)
         }

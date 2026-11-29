@@ -5,6 +5,16 @@
 
 namespace virela {
 
+QString PlatformBridge::nativeAudioBackendName() {
+#ifdef Q_OS_WIN
+    return QStringLiteral("WASAPI");
+#elif defined(Q_OS_MACOS)
+    return QStringLiteral("CoreAudio");
+#else
+    return QStringLiteral("ALSA / PulseAudio");
+#endif
+}
+
 void PlatformBridge::toggleMaximize(QWindow* window) {
     if (!window) return;
     if (window->visibility() == QWindow::Maximized) {
@@ -47,6 +57,9 @@ public:
         connect(&hotkeys_, &Win32GlobalHotkey::volumeDownRequested, this, &PlatformBridge::mediaVolumeDownRequested);
         connect(&hotkeys_, &Win32GlobalHotkey::toggleMiniModeRequested, this, &PlatformBridge::toggleMiniModeRequested);
     }
+
+    bool traySupported() const override { return true; }
+    bool globalHotkeysSupported() const override { return true; }
 
     void attachMainWindow(QWindow* window, int titleBarHeightPx) override {
         windowHelper_.attach(window, titleBarHeightPx);
@@ -117,21 +130,56 @@ std::unique_ptr<PlatformBridge> PlatformBridge::create(QObject* parent) {
 
 } // namespace virela
 
-#else
+#elif defined(Q_OS_MACOS)
+#include "platform/macos/MacWindowHelper.h"
 
 namespace virela {
 
-class StubPlatformBridge final : public PlatformBridge {
+class MacPlatformBridge final : public PlatformBridge {
 public:
-    explicit StubPlatformBridge(QObject* parent = nullptr) : PlatformBridge(parent) {}
+    using PlatformBridge::PlatformBridge;
 
-    void attachMainWindow(QWindow* /*window*/, int /*titleBarHeightPx*/) override {}
-    void setWindowBackdrop(QWindow* /*window*/, const QString& /*backdropMode*/, bool /*isDark*/) override {}
-    void setTitleBarHeight(int /*heightPx*/) override {}
+    void attachMainWindow(QWindow* window, int) override { windowHelper_.attach(window); }
+    void setWindowBackdrop(QWindow*, const QString&, bool) override {}
+    void setTitleBarHeight(int) override {}
+    void toggleMaximize(QWindow* window) override { windowHelper_.toggleZoom(window); }
+
+private:
+    MacWindowHelper windowHelper_;
 };
 
 std::unique_ptr<PlatformBridge> PlatformBridge::create(QObject* parent) {
-    return std::make_unique<StubPlatformBridge>(parent);
+    return std::make_unique<MacPlatformBridge>(parent);
+}
+
+} // namespace virela
+
+#else
+#ifdef VIRELA_HAS_DBUS_MPRIS
+#include "platform/linux/LinuxMprisController.h"
+#endif
+
+namespace virela {
+
+class LinuxPlatformBridge final : public PlatformBridge {
+public:
+    using PlatformBridge::PlatformBridge;
+
+    void attachMainWindow(QWindow*, int) override {}
+    void setWindowBackdrop(QWindow*, const QString&, bool) override {}
+    void setTitleBarHeight(int) override {}
+
+#ifdef VIRELA_HAS_DBUS_MPRIS
+    bool mprisSupported() const override { return mpris_.isSupported(); }
+    void setMediaSessionPlayer(PlaybackController* player) override { mpris_.start(player); }
+
+private:
+    LinuxMprisController mpris_{*this};
+#endif
+};
+
+std::unique_ptr<PlatformBridge> PlatformBridge::create(QObject* parent) {
+    return std::make_unique<LinuxPlatformBridge>(parent);
 }
 
 } // namespace virela

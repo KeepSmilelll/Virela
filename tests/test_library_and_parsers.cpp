@@ -1,5 +1,6 @@
 #include "audio/PlaybackEngine.h"
 #include "core/AppSettings.h"
+#include "core/MemoryStats.h"
 #include "core/PlaybackController.h"
 #include "core/ThemeManager.h"
 #include "library/CoverArtProvider.h"
@@ -10,6 +11,10 @@
 #include "lyrics/LyricsController.h"
 #include "lyrics/LyricsParser.h"
 #include "models/LibraryModels.h"
+#include "platform/PlatformBridge.h"
+#ifdef VIRELA_HAS_DBUS_MPRIS
+#include <QDBusConnection>
+#endif
 #include "sqlite3.h"
 #include "ui/IconImageProvider.h"
 
@@ -55,6 +60,89 @@ class TestLibraryAndParsers : public QObject {
     Q_OBJECT
 
 private slots:
+    void onlineCoverHashPersistence() {
+        LibraryDatabase db;
+        QVERIFY(db.open(QStringLiteral(":memory:")));
+
+        TrackInfo netease;
+        netease.source = QStringLiteral("netease");
+        netease.remoteId = QStringLiteral("123");
+        netease.title = QStringLiteral("Netease Song");
+        netease.coverUrl = QStringLiteral("https://p4.music.126.net/cover.jpg");
+        netease.coverHash = QStringLiteral("initial");
+        const auto neteaseId = db.upsertOnlineTrack(netease);
+        QVERIFY(neteaseId >= 0);
+
+        TrackInfo track;
+        QVERIFY(db.findTrackById(neteaseId, track));
+        QCOMPARE(track.coverHash, netease.coverHash);
+        QVERIFY(db.updateOnlineTrackCoverHash(netease.source, netease.remoteId, QStringLiteral("cached")));
+        QVERIFY(!db.updateOnlineTrackCoverHash(netease.source, netease.remoteId, QString()));
+
+        netease.coverHash.clear();
+        QCOMPARE(db.upsertOnlineTrack(netease), neteaseId);
+        QVERIFY(db.findTrackById(neteaseId, track));
+        QCOMPARE(track.coverHash, QStringLiteral("cached"));
+        netease.coverHash = QStringLiteral("updated");
+        QCOMPARE(db.upsertOnlineTrack(netease), neteaseId);
+        QVERIFY(db.findTrackById(neteaseId, track));
+        QCOMPARE(track.coverHash, QStringLiteral("updated"));
+
+        TrackListModel model;
+        model.setTracks({track, track});
+        QCOMPARE(model.data(model.index(0), TrackListModel::CoverUrlRole).toString(),
+                 netease.coverUrl + QStringLiteral("?param=120y120"));
+        QSignalSpy coverChanged(&model, &TrackListModel::dataChanged);
+        model.updateCoverHashForKey(track.trackKey(), QStringLiteral("new"));
+        QCOMPARE(coverChanged.size(), 2);
+        QCOMPARE(model.data(model.index(1), TrackListModel::CoverHashRole).toString(), QStringLiteral("new"));
+
+        TrackInfo qq = netease;
+        qq.source = QStringLiteral("tencent");
+        qq.coverHash.clear();
+        const auto qqId = db.upsertOnlineTrack(qq);
+        QVERIFY(qqId >= 0 && qqId != neteaseId);
+        TrackInfo local;
+        local.filePath = QStringLiteral("/music/download.flac");
+        QVERIFY(db.upgradeOnlineTrackToLocal(qq.source, qq.remoteId, local));
+        QCOMPARE(local.id, qqId);
+        QVERIFY(db.updateOnlineTrackCoverHash(qq.source, qq.remoteId, QStringLiteral("qq")));
+        QVERIFY(!db.updateOnlineTrackCoverHash(qq.source, qq.remoteId, QStringLiteral("replacement")));
+        QVERIFY(db.findTrackById(qqId, track));
+        QCOMPARE(track.coverHash, QStringLiteral("qq"));
+        QCOMPARE(track.remoteSource, qq.source);
+        QVERIFY(db.findTrackById(neteaseId, track));
+        QCOMPARE(track.coverHash, QStringLiteral("updated"));
+        QCOMPARE(db.upsertOnlineTrack(qq), qqId);
+        QCOMPARE(db.upsertOnlineTrack(netease), neteaseId);
+    }
+
+    void platformCapabilitiesAndProcessMemory() {
+        const auto bridge = PlatformBridge::create();
+        QVERIFY(bridge);
+#ifdef Q_OS_WIN
+        QVERIFY(bridge->property("traySupported").toBool());
+        QVERIFY(bridge->property("globalHotkeysSupported").toBool());
+        QCOMPARE(bridge->property("audioBackendName").toString(), QStringLiteral("WASAPI"));
+#else
+        QVERIFY(!bridge->property("traySupported").toBool());
+        QVERIFY(!bridge->property("globalHotkeysSupported").toBool());
+#ifdef Q_OS_MACOS
+        QCOMPARE(bridge->property("audioBackendName").toString(), QStringLiteral("CoreAudio"));
+#else
+        QCOMPARE(bridge->property("audioBackendName").toString(), QStringLiteral("ALSA / PulseAudio"));
+#endif
+#endif
+#ifdef VIRELA_HAS_DBUS_MPRIS
+        QCOMPARE(bridge->property("mprisSupported").toBool(), QDBusConnection::sessionBus().isConnected());
+#else
+        QVERIFY(!bridge->property("mprisSupported").toBool());
+#endif
+        const auto memory = queryProcessMemory();
+        QVERIFY(std::isfinite(memory.workingSetMb) && memory.workingSetMb > 0.0);
+        QVERIFY(std::isfinite(memory.privateBytesMb) && memory.privateBytesMb >= 0.0);
+    }
+
     void sqliteFts5AndChineseSearchAndPlaylists() {
         LibraryDatabase db;
         QVERIFY(db.open(QStringLiteral(":memory:")));

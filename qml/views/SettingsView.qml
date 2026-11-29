@@ -220,11 +220,11 @@ Item {
                 anchors.topMargin: 2
                 spacing: 16
 
-                // 1. Audio Output & WASAPI Audiophile Settings
+                // 1. Audio Output
                 SectionCard {
                     visible: root.activeSettingsTab === "audio"
                     iconName: "wave"
-                    title: qsTr("Audio Engine & WASAPI Output")
+                    title: qsTr("Audio Engine & %1 Output").arg(platformBridge.audioBackendName)
 
                 RowLayout {
                     Layout.fillWidth: true
@@ -263,7 +263,7 @@ Item {
                         Layout.fillWidth: true
                         spacing: 2
                         Text {
-                            text: qsTr("WASAPI Exclusive Mode")
+                            text: qsTr("%1 Exclusive Mode").arg(platformBridge.audioBackendName)
                             color: DesignTokens.textPrimary
                             font.family: DesignTokens.fontFamily
                             font.pixelSize: 13
@@ -272,7 +272,9 @@ Item {
                         Text {
                             Layout.fillWidth: true
                             wrapMode: Text.WordWrap
-                            text: qsTr("Bypass Windows mixer for bit-perfect playback and automatic hardware sample rate switching.")
+                            text: Qt.platform.os === "windows"
+                                ? qsTr("Bypass Windows mixer for bit-perfect playback and automatic hardware sample rate switching.")
+                                : qsTr("Request exclusive access to the output device for bit-perfect playback.")
                             color: DesignTokens.textTertiary
                             font.family: DesignTokens.fontFamily
                             font.pixelSize: 11
@@ -958,11 +960,23 @@ Item {
 
             // 5. Desktop Integration
             SectionCard {
-                visible: root.activeSettingsTab === "appearance"
+                visible: root.activeSettingsTab === "appearance" && (platformBridge.traySupported
+                    || platformBridge.globalHotkeysSupported || platformBridge.mprisSupported)
                 iconName: "mini"
-                title: qsTr("Desktop Integration (Windows)")
+                title: qsTr("Desktop Integration")
+
+                Text {
+                    Layout.fillWidth: true
+                    visible: platformBridge.mprisSupported
+                    wrapMode: Text.WordWrap
+                    text: qsTr("MPRIS2 exposes playback controls to your desktop and media keys.")
+                    color: DesignTokens.textSecondary
+                    font.family: DesignTokens.fontFamily
+                    font.pixelSize: 13
+                }
 
                 RowLayout {
+                    visible: platformBridge.traySupported
                     Layout.fillWidth: true
                     spacing: 14
                     Text {
@@ -980,6 +994,7 @@ Item {
                 }
 
                 RowLayout {
+                    visible: platformBridge.globalHotkeysSupported
                     Layout.fillWidth: true
                     spacing: 14
                     ColumnLayout {

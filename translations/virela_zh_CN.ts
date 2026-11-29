@@ -55,6 +55,7 @@
     <message><source>Album</source><translation>专辑</translation></message>
     <message><source>Artist</source><translation>歌手</translation></message>
     <message><source>Filter all %1 local track(s) for "%2"</source><translation>在本地曲库查看全部 %1 首关于“%2”的歌曲</translation></message>
+    <message><source>Open QQ Music Playlist #%1</source><translation>打开 QQ 音乐歌单 #%1</translation></message>
 </context>
 <context>
     <name>Sidebar</name>
@@ -279,9 +280,7 @@ Drop audio files anywhere to start listening</source><translation>播放队列�
 <context>
     <name>SettingsView</name>
     <message><source>Settings</source><translation>设置</translation></message>
-    <message><source>Audio Engine &amp; WASAPI Output</source><translation>音频引擎与 WASAPI 输出</translation></message>
     <message><source>Output Device</source><translation>音频输出设备</translation></message>
-    <message><source>WASAPI Exclusive Mode</source><translation>WASAPI 独占模式</translation></message>
     <message><source>Bypass Windows mixer for bit-perfect playback and automatic hardware sample rate switching.</source><translation>绕过 Windows 系统混音器，实现源码直出与硬件原生采样率自动切换。</translation></message>
     <message><source>Auto Native Sample Rate Switching</source><translation>自动切换硬件原生采样率</translation></message>
     <message><source>Bit-Perfect Bypass (skip DSP when EQ/RG off &amp; volume 100%)</source><translation>Bit-Perfect 旁路（EQ/RG 关闭且 100% 音量时直通原始采样）</translation></message>
@@ -305,7 +304,6 @@ Drop audio files anywhere to start listening</source><translation>播放队列�
     <message><source>Add Folder</source><translation>添加目录</translation></message>
     <message><source>Scanning...</source><translation>扫描中…</translation></message>
     <message><source>Rescan Now</source><translation>立即重新扫描</translation></message>
-    <message><source>Desktop Integration (Windows)</source><translation>桌面系统集成 (Windows)</translation></message>
     <message><source>Minimize to System Tray on Close</source><translation>点击关闭按钮最小化到系统托盘</translation></message>
     <message><source>Global Media Hotkeys</source><translation>全局媒体快捷键</translation></message>
     <message><source>Online Sources &amp; Cache</source><translation>在线音源与缓存</translation></message>
@@ -337,6 +335,11 @@ Drop audio files anywhere to start listening</source><translation>播放队列�
     <message><source>Audio &amp; Output</source><translation>音频与输出</translation></message>
     <message><source>Local Library</source><translation>本地曲库</translation></message>
     <message><source>Appearance &amp; Desktop</source><translation>外观与桌面</translation></message>
+    <message><source>Audio Engine &amp; %1 Output</source><translation>音频引擎与 %1 输出</translation></message>
+    <message><source>%1 Exclusive Mode</source><translation>%1 独占模式</translation></message>
+    <message><source>Request exclusive access to the output device for bit-perfect playback.</source><translation>请求独占输出设备以实现比特完美播放。</translation></message>
+    <message><source>Desktop Integration</source><translation>桌面集成</translation></message>
+    <message><source>MPRIS2 exposes playback controls to your desktop and media keys.</source><translation>MPRIS2 支持通过桌面与媒体键控制播放。</translation></message>
 </context>
 <context>
     <name>OnlineMusicView</name>
@@ -376,7 +379,7 @@ Drop audio files anywhere to start listening</source><translation>播放队列�
     <message><source>Open Online Source Settings</source><translation>前往设置配置后端</translation></message>
     <message><source>Play All</source><translation>播放全部</translation></message>
     <message><source>Queue All</source><translation>全部加入队列</translation></message>
-    <message><source>Download All</source><translation>批量下载</translation></message>
+    <message><source>Download Selected (%1)</source><translation>下载所选（%1）</translation></message>
     <message><source>Play Now</source><translation>立即播放</translation></message>
     <message><source>Play Next</source><translation>下一首播放</translation></message>
     <message><source>Add to Queue</source><translation>添加到队列</translation></message>
@@ -413,6 +416,11 @@ Drop audio files anywhere to start listening</source><translation>播放队列�
     <message><source>Please configure a Netease API or Meting API URL in Settings.</source><translation>请先在设置中配置 Netease API 或 Meting API 地址。</translation></message>
     <message><source>No online music backend configured in Settings.</source><translation>设置中尚未配置任何在线音乐后端。</translation></message>
     <message><source>NeteaseCloudMusicApi URL is not configured.</source><translation>尚未配置 NeteaseCloudMusicApi 地址。</translation></message>
+    <message><source>Invalid playlist ID or URL.</source><translation>无效的歌单 ID 或链接。</translation></message>
+    <message><source>QQ Music playlist not found.</source><translation>未找到 QQ 音乐歌单。</translation></message>
+    <message><source>No tracks returned for playlist.</source><translation>歌单未返回任何歌曲。</translation></message>
+    <message><source>No discovery results returned.</source><translation>未获取到精选歌单或新歌。</translation></message>
+    <message><source>No playable QQ Music stream was found.</source><translation>未找到可播放的 QQ 音乐音源。</translation></message>
 </context>
 <context>
     <name>virela::OnlineMusicController</name>
@@ -429,6 +437,8 @@ Drop audio files anywhere to start listening</source><translation>播放队列�
     <message><source>Online stream cache cleared</source><translation>已清空在线流缓存</translation></message>
     <message><source>Local service manager unavailable</source><translation>本地服务管理器不可用</translation></message>
     <message><source>Unable to load online discovery data.</source><translation>无法加载在线发现内容。</translation></message>
+    <message><source>Could not recognize a playlist ID or URL.</source><translation>无法识别歌单 ID 或链接。</translation></message>
+    <message><source>No tracks returned for playlist.</source><translation>歌单未返回任何歌曲。</translation></message>
 </context>
 <context>
     <name>virela::LocalBackendManager</name>

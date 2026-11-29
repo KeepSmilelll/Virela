@@ -30,6 +30,7 @@
 #include <QPointer>
 #include <QProcess>
 #include <QRegularExpression>
+#include <QSemaphore>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
@@ -1581,87 +1582,312 @@ private slots:
         QCOMPARE(engine.bufferedRatio(), 0.0);
     }
 
-    void discoverParsersAndFallbackEndpoints() {
-        // 1. Static parser coverage (primary & secondary payload formats)
-        {
-            const QByteArray hotPrimary = QByteArrayLiteral(
-                "{\"code\":200,\"data\":[{\"searchWord\":\"Jay Chou\",\"content\":\"Popular\",\"score\":99000,\"iconType\":1},{\"searchWord\":\"Chopin\",\"content\":\"Classical\",\"score\":42000,\"iconType\":0}]}");
-            QString err;
-            const auto hot = OnlineMusicService::parseNeteaseHotSearchJson(hotPrimary, &err);
-            QVERIFY(err.isEmpty());
-            QCOMPARE(hot.size(), 2);
-            QCOMPARE(hot[0].searchWord, QStringLiteral("Jay Chou"));
-            QCOMPARE(hot[0].score, 99000);
+    void qqMusicPlaylistAndPlaybackSupport() {
+        const QString tencent = QStringLiteral("tencent");
+        const QString netease = QStringLiteral("netease");
+        const QString playlistId = QStringLiteral("123456");
+        const QString qqLink = QStringLiteral("https://y.qq.com/n/ryqq/playlist/123456");
+        const QByteArray directJson = R"({"code":0,"cdlist":[{"disstid":123456,"dissname":"QQ Favorites","nickname":"Curator","logo":"http://127.0.0.1/qq.jpg","desc":"Notes","songnum":3,"songlist":[{"songmid":"001TestSongMid","songname":"Night Song","singer":[{"name":"A. Singer"},{"name":"B Singer"}],"albumname":"Album","albummid":"004TestAlbum","interval":180,"sizeflac":1234},{"mid":"004AnotherMid","songname":"Another"},{"songid":"9902","songname":"Last"}]}]})";
+        const auto direct = OnlineMusicService::parseQqPlaylistDetailJson(directJson);
+        QVERIFY(direct.ok);
+        QCOMPARE(direct.info.source, tencent);
+        QCOMPARE(direct.info.id, playlistId);
+        QCOMPARE(direct.info.name, QStringLiteral("QQ Favorites"));
+        QCOMPARE(direct.info.creator, QStringLiteral("Curator"));
+        QCOMPARE(direct.info.description, QStringLiteral("Notes"));
+        QCOMPARE(direct.info.trackCount, 3);
+        QCOMPARE(direct.tracks.size(), 3);
+        QCOMPARE(direct.tracks[0].source, tencent);
+        QCOMPARE(direct.tracks[0].remoteId, QStringLiteral("001TestSongMid"));
+        QCOMPARE(direct.tracks[0].artist, QStringLiteral("A. Singer / B Singer"));
+        QCOMPARE(direct.tracks[0].album, QStringLiteral("Album"));
+        QCOMPARE(direct.tracks[0].remoteAlbumId, QStringLiteral("004TestAlbum"));
+        QCOMPARE(direct.tracks[0].coverUrl, QStringLiteral("https://y.gtimg.cn/music/photo_new/T002R300x300M000004TestAlbum.jpg"));
+        QCOMPARE(direct.tracks[0].durationMs, 180000);
+        QCOMPARE(direct.tracks[0].formatBadge, QStringLiteral("Lossless"));
+        QCOMPARE(direct.tracks[1].remoteId, QStringLiteral("004AnotherMid"));
+        QCOMPARE(direct.tracks[2].remoteId, QStringLiteral("9902"));
+        QCOMPARE(direct.tracks[2].formatBadge, QStringLiteral("Online"));
 
-            const QByteArray hotFallback = QByteArrayLiteral(
-                "{\"code\":200,\"result\":{\"hots\":[{\"first\":\"Bach\",\"second\":1,\"iconType\":0}]}}");
-            const auto hotFb = OnlineMusicService::parseNeteaseHotSearchJson(hotFallback, &err);
-            QVERIFY(err.isEmpty());
-            QCOMPARE(hotFb.size(), 1);
-            QCOMPARE(hotFb[0].searchWord, QStringLiteral("Bach"));
+        std::atomic directAvailable{true};
+        std::atomic metingStreamAvailable{true};
+        std::atomic qqStreamAvailable{true};
+        std::atomic searchableMatch{true};
+        QString audioUrl;
+        QString serverUrl;
+        const QString qqPath = QStringLiteral("/qzone/fcg-bin/fcg_ucc_getcdinfo_byids_cp.fcg");
+        const QString vkeyPath = QStringLiteral("/cgi-bin/musicu.fcg");
+        LoopbackHttpServer server([&](const HttpReq& req) -> HttpResp {
+            HttpResp response;
+            const auto query = [&](const char* name) {
+                return req.query.queryItemValue(QString::fromLatin1(name), QUrl::FullyDecoded);
+            };
+            if (req.path == qqPath && query("disstid") == playlistId
+                && req.headers.value(QStringLiteral("referer")) == QStringLiteral("https://y.qq.com/")) {
+                response.body = directAvailable ? directJson : QByteArray(R"({"code":0,"cdlist":[{"songlist":[]}]})");
+            } else if (req.path == QStringLiteral("/meting") && query("server") == tencent) {
+                if (query("type") == QStringLiteral("playlist") && query("id") == playlistId) {
+                    response.body = R"([{"title":"Night Song","artist":["A. Singer","B Singer"],"url":"/meting?id=001TestSongMid"},{"title":"Second","author":"Solo","songmid":"A123B","source":"tencent"}])";
+                } else if (query("type") == QStringLiteral("lrc") && query("id") == QStringLiteral("001TestSongMid")) {
+                    response.body = R"({"lyric":"[00:00.00]Night","tlyric":"[00:00.00]Translation"})";
+                } else if (query("type") == QStringLiteral("url") && query("id") == QStringLiteral("001TestSongMid") && metingStreamAvailable) {
+                    response.body = QStringLiteral(R"({"url":"%1","type":"flac","br":920000})").arg(audioUrl).toUtf8();
+                } else {
+                    response.status = 404;
+                }
+            } else if (req.path == vkeyPath) {
+                const QJsonObject request = QJsonDocument::fromJson(query("data").toUtf8()).object()
+                    .value(QStringLiteral("req_0")).toObject();
+                const QJsonObject params = request.value(QStringLiteral("param")).toObject();
+                if (request.value(QStringLiteral("method")).toString() != QStringLiteral("CgiGetVkey")
+                    || params.value(QStringLiteral("songmid")).toArray() != QJsonArray{QStringLiteral("001TestSongMid")}
+                    || !req.headers.value(QStringLiteral("cookie")).isEmpty()) {
+                    response.status = 400;
+                } else {
+                    response.body = QStringLiteral(R"({"code":0,"req_0":{"code":0,"data":{"sip":["%1/audio/"],"midurlinfo":[{"songmid":"001WrongMid","purl":"wrong.mp3"},{"songmid":"001TestSongMid","purl":"%2"}]}}})")
+                        .arg(serverUrl, qqStreamAvailable ? QStringLiteral("original.mp3?vkey=test") : QString())
+                        .toUtf8();
+                }
+            } else if (req.path == QStringLiteral("/cloudsearch") && query("type") == QStringLiteral("1")
+                       && query("limit") == QStringLiteral("5") && query("keywords") == QStringLiteral("Night Song A. Singer / B Singer")) {
+                response.body = searchableMatch
+                    ? R"({"code":200,"result":{"songs":[{"id":50,"name":"Night Song","ar":[{"name":"Wrong Artist"}],"dt":180000},{"id":51,"name":"Night Song Live","ar":[{"name":"A Singer"},{"name":"B Singer"}],"dt":180000},{"id":52,"name":"Night Song","ar":[{"name":"A Singer"},{"name":"B Singer"}],"dt":184000},{"id":53,"name":"night song","ar":[{"name":"B Singer"},{"name":"A Singer"}],"dt":180500}]}})"
+                    : R"({"code":200,"result":{"songs":[{"id":50,"name":"Night Song","ar":[{"name":"Wrong Artist"}],"dt":180000}]}})";
+            } else if (req.path == QStringLiteral("/song/url/v1") && query("id") == QStringLiteral("53")) {
+                response.body = QStringLiteral(R"({"code":200,"data":[{"id":53,"url":"%1","type":"flac","level":"lossless","br":999000}]})").arg(audioUrl).toUtf8();
+            } else {
+                response.status = 404;
+            }
+            return response;
+        });
+        QVERIFY(server.listen());
+        serverUrl = server.baseUrl();
+        audioUrl = serverUrl + QStringLiteral("/stream.flac");
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        AppSettings settings(dir.filePath(QStringLiteral("settings.json")));
+        StreamCacheManager cache(dir.filePath(QStringLiteral("cache")));
+        OnlineMusicService service(&settings, &cache);
+        service.setQqApiBaseUrlForTesting(server.baseUrl());
+        OnlineMusicController ctrl(&service, &cache, &settings, nullptr, nullptr, nullptr, nullptr);
 
-            const QByteArray recPrimary = QByteArrayLiteral(
-                "{\"code\":200,\"result\":[{\"id\":778899,\"name\":\"Late Night Acoustics\",\"picUrl\":\"https://img.example.com/p1.jpg\",\"trackCount\":24,\"playCount\":120000,\"copywriter\":\"Curated Pick\"}]}");
-            const auto rec = OnlineMusicService::parseNeteaseRecommendedPlaylistsJson(recPrimary, &err);
-            QVERIFY(err.isEmpty());
-            QCOMPARE(rec.size(), 1);
-            QCOMPARE(rec[0].id, QStringLiteral("778899"));
-            QCOMPARE(rec[0].trackCount, 24);
+        const QStringList qqLinks{
+            qqLink,
+            QStringLiteral("Share: (https://y.qq.com/n/ryqq_v2/playlist/123456?from=share)"),
+            QStringLiteral("https://y.qq.com/n/yqq/playlist/123456.html"),
+            QStringLiteral("https://y.qq.com/n/yqq/playsquare/123456.html"),
+            QStringLiteral("https://i.y.qq.com/share/taoge.html?id=123456"),
+            QStringLiteral("https://i.y.qq.com/share/taoge.html?tid=123456"),
+            QStringLiteral("https://i.y.qq.com/share/taoge.html?disstid=123456"),
+            QStringLiteral("https://c.y.qq.com/share?disstid=123456"),
+            QStringLiteral("y.qq.com/n/ryqq/playlist/123456")
+        };
+        for (const QString& link : qqLinks) {
+            const auto parsed = OnlineMusicService::parsePlaylistLink(link);
+            QVERIFY2(parsed.isValid(), qPrintable(link));
+            QCOMPARE(parsed.source, tencent);
+            QCOMPARE(parsed.id, playlistId);
+            QCOMPARE(ctrl.detectPlaylistLinkSource(link), tencent);
+            QCOMPARE(ctrl.detectPlaylistLinkId(link), playlistId);
+        }
+        const QStringList neteaseLinks{
+            playlistId, QStringLiteral("https://music.163.com/#/playlist?id=123456"),
+            QStringLiteral("https://y.music.163.com/m/playlist?id=123456"),
+            QStringLiteral("https://example.test/playlist/123456"), QStringLiteral("?id=123456")
+        };
+        for (const QString& link : neteaseLinks) {
+            QCOMPARE(OnlineMusicService::extractPlaylistId(link), playlistId);
+            QCOMPARE(ctrl.detectPlaylistLinkSource(link), netease);
+        }
+        QVERIFY(ctrl.detectPlaylistLinkId(QStringLiteral("123")).isEmpty());
+        QVERIFY(ctrl.detectPlaylistLinkSource(QStringLiteral("https://y.qq.com/n/ryqq/songDetail/123456?id=123456")).isEmpty());
 
-            const QByteArray newPrimary = QByteArrayLiteral(
-                "{\"code\":200,\"result\":[{\"id\":556677,\"name\":\"Midnight Waltz\",\"picUrl\":\"https://img.example.com/n1.jpg\",\"song\":{\"id\":556677,\"name\":\"Midnight Waltz\",\"duration\":215000,\"artists\":[{\"id\":11,\"name\":\"Claire\"}],\"album\":{\"id\":22,\"name\":\"Moonlight\",\"picUrl\":\"https://img.example.com/n1.jpg\"},\"hrMusic\":{\"sr\":96000}}}]}");
-            const auto news = OnlineMusicService::parseNeteaseNewSongsJson(newPrimary, &err);
-            QVERIFY(err.isEmpty());
-            QCOMPARE(news.size(), 1);
-            QCOMPARE(news[0].remoteId, QStringLiteral("556677"));
-            QCOMPARE(news[0].title, QStringLiteral("Midnight Waltz"));
-            QCOMPARE(news[0].artist, QStringLiteral("Claire"));
-            QCOMPARE(news[0].formatBadge, QStringLiteral("Hi-Res"));
+        // Direct playlist detail works with no user-configured catalog or Meting endpoint.
+        ctrl.search(qqLink);
+        QTRY_VERIFY(!ctrl.isBusy());
+        QVERIFY(ctrl.inDetail());
+        QCOMPARE(ctrl.detailSource(), tencent);
+        QCOMPARE(ctrl.detailRemoteId(), playlistId);
+        QCOMPARE(ctrl.detailTrackCount(), 3);
+        QCOMPARE(server.requestCount(qqPath), 1);
+
+        settings.setOnlineMetingApiUrl(server.baseUrl() + QStringLiteral("/meting"));
+        directAvailable = false;
+        ctrl.openPlaylist(playlistId, {}, {}, {}, {}, tencent);
+        QTRY_VERIFY(!ctrl.isBusy());
+        QCOMPARE(ctrl.detailSource(), tencent);
+        QCOMPARE(ctrl.detailTrackCount(), 2);
+        auto* detail = qobject_cast<OnlineTrackListModel*>(ctrl.detailTracksModel());
+        QVERIFY(detail);
+        QCOMPARE(detail->tracks().first().remoteId, direct.tracks.first().remoteId);
+        QCOMPARE(detail->tracks().first().artist, direct.tracks.first().artist);
+        QCOMPARE(detail->tracks().first().source, tencent);
+
+        const auto meting = OnlineMusicService::parseMetingTracksJson(
+            "[{\"source\":\"tencent\",\"artist\":\"Solo\",\"lrc\":\"https://example.test/lrc/00Ab123.mp3\"}]");
+        QCOMPARE(meting.size(), 1);
+        QCOMPARE(meting.first().source, tencent);
+        QCOMPARE(meting.first().remoteId, QStringLiteral("00Ab123"));
+
+        OnlineLyricsResult lyrics;
+        service.fetchLyrics(direct.tracks.first().remoteId,
+                            [&](OnlineLyricsResult result) { lyrics = std::move(result); }, tencent);
+        QTRY_VERIFY(lyrics.ok);
+        QCOMPARE(lyrics.sourceLabel, QStringLiteral("QQ Music LRC"));
+        QCOMPARE(lyrics.tlyric, QStringLiteral("[00:00.00]Translation"));
+
+        const QString lossless = QStringLiteral("lossless");
+        auto stream = service.resolveStreamBlocking(direct.tracks.first(), lossless);
+        QVERIFY2(stream.ok, qPrintable(stream.error));
+        QCOMPARE(stream.streamUrl, audioUrl);
+        QCOMPARE(stream.backendUsed, QStringLiteral("meting"));
+        QCOMPARE(server.requestCount(vkeyPath), 0);
+        QCOMPARE(server.requestCount(QStringLiteral("/cloudsearch")), 0);
+
+        metingStreamAvailable = false;
+        stream = service.resolveStreamBlocking(direct.tracks.first(), lossless);
+        QVERIFY2(stream.ok, qPrintable(stream.error));
+        QCOMPARE(stream.backendUsed, tencent);
+        QCOMPARE(stream.streamUrl, serverUrl + QStringLiteral("/audio/original.mp3?vkey=test"));
+        QCOMPARE(stream.formatBadge, QStringLiteral("MP3"));
+        QCOMPARE(server.requestCount(vkeyPath), 1);
+
+        qqStreamAvailable = false;
+        settings.setOnlineNeteaseApiUrl(server.baseUrl());
+        stream = service.resolveStreamBlocking(direct.tracks.first(), lossless);
+        QVERIFY2(stream.ok, qPrintable(stream.error));
+        QCOMPARE(stream.backendUsed, netease);
+        QCOMPARE(stream.qualityResolved, lossless);
+        QCOMPARE(stream.streamUrl, audioUrl);
+        QCOMPARE(server.requestCount(QStringLiteral("/song/url/v1")), 1);
+
+        searchableMatch = false;
+        stream = service.resolveStreamBlocking(direct.tracks.first(), lossless);
+        QVERIFY(!stream.ok);
+        QCOMPARE(stream.error, OnlineMusicService::tr("No playable QQ Music stream was found."));
+        QCOMPARE(server.requestCount(QStringLiteral("/song/url/v1")), 1);
+    }
+
+    void onlineCoverHashPersistenceAcrossTrackSwitches() {
+        const QByteArray coverA = makeSolidJpeg(Qt::red, 96);
+        const QByteArray coverB = makeSolidJpeg(Qt::blue, 96);
+        QSemaphore releaseFirstCover;
+        LoopbackHttpServer server([&](const HttpReq& req) -> HttpResp {
+            HttpResp response;
+            if (req.path == QStringLiteral("/a.jpg")) {
+                if (!releaseFirstCover.tryAcquire(1, 5000)) {
+                    response.status = 503;
+                    return response;
+                }
+                response.contentType = "image/jpeg";
+                response.body = coverA;
+            } else if (req.path == QStringLiteral("/b.jpg")) {
+                response.contentType = "image/jpeg";
+                response.body = coverB;
+            } else {
+                response.body = R"({"code":200,"lrc":{"lyric":"[00:00.00]Test"}})";
+            }
+            return response;
+        });
+        QVERIFY(server.listen());
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        AppSettings settings(dir.filePath(QStringLiteral("settings.json")));
+        settings.setOnlineNeteaseApiUrl(server.baseUrl());
+        LibraryDatabase db;
+        QVERIFY(db.open(QStringLiteral(":memory:")));
+        CoverArtProvider covers(dir.filePath(QStringLiteral("covers")));
+        StreamCacheManager cache(dir.filePath(QStringLiteral("cache")));
+        OnlineMusicService service(&settings, &cache);
+        PlaybackEngine engine(std::make_unique<MockAudioOutput>());
+        ThemeManager theme(&settings);
+        PlaybackController player(&engine, &settings, &theme);
+        LibraryController library(&db, nullptr, &covers, &settings, &player);
+        OnlineMusicController ctrl(&service, &cache, &settings, &player, &library, nullptr, &covers);
+        connect(&engine, &PlaybackEngine::currentTrackChanged, &ctrl,
+                [&ctrl](const TrackInfo& track, int) { ctrl.onCurrentTrackChanged(track); });
+
+        TrackInfo first;
+        first.source = QStringLiteral("netease");
+        first.remoteId = QStringLiteral("123");
+        first.title = QStringLiteral("First");
+        first.coverUrl = server.baseUrl() + QStringLiteral("/a.jpg");
+        TrackInfo second = first;
+        second.remoteId = QStringLiteral("456");
+        second.title = QStringLiteral("Second");
+        second.coverUrl = server.baseUrl() + QStringLiteral("/b.jpg");
+
+        emit engine.currentTrackChanged(first, 0);
+        emit engine.trackStartedPlayback(first);
+        QTRY_COMPARE(server.requestCount(QStringLiteral("/a.jpg")), 1);
+        emit engine.currentTrackChanged(second, 1);
+        releaseFirstCover.release();
+
+        auto coverFor = [&](const TrackInfo& track) {
+            TrackInfo row;
+            return db.findOnlineTrack(track.source, track.remoteId, row) ? row.coverHash : QString();
+        };
+        QTRY_VERIFY(!coverFor(first).isEmpty());
+        QTRY_VERIFY(player.trackCoverUrl().startsWith(QStringLiteral("image://cover/")));
+        // The cover for the active track arrived before playback created its history row.
+        emit engine.trackStartedPlayback(second);
+        QTRY_VERIFY(!coverFor(second).isEmpty());
+        QVERIFY(coverFor(first) != coverFor(second));
+        QVERIFY(player.trackCoverUrl().contains(coverFor(second)));
+
+        const auto recent = library.recentTracksSummary();
+        QCOMPARE(recent.size(), 2);
+        for (const auto& item : recent) {
+            const auto row = item.toMap();
+            const TrackInfo& track = row.value(QStringLiteral("remoteId")).toString() == first.remoteId ? first : second;
+            QCOMPARE(row.value(QStringLiteral("coverHash")).toString(), coverFor(track));
         }
 
-        // 2. Zero network calls when Netease URL is empty, and secondary endpoint fallback via loopback server
-        bool useFallbackMode = false;
+        emit engine.currentTrackChanged(first, 0);
+        QVERIFY(player.trackCoverUrl().contains(coverFor(first)));
+        ctrl.trimMemory();
+        covers.clearRamCache();
+        emit engine.currentTrackChanged(first, 0);
+        QVERIFY(player.trackCoverUrl().contains(coverFor(first)));
+        QCOMPARE(server.requestCount(QStringLiteral("/a.jpg")), 1);
+    }
+
+    void discoverParsersAndFallbackEndpoints() {
+        enum EndpointMode { Offline, Primary, Secondary, Toplist, Slim };
+        std::atomic mode{Offline};
         LoopbackHttpServer server([&](const HttpReq& req) -> HttpResp {
-            HttpResp resp;
-            if (!useFallbackMode) {
-                if (req.path == QStringLiteral("/search/hot/detail")) {
-                    resp.status = 200;
-                    resp.body = QByteArrayLiteral("{\"code\":200,\"data\":[{\"searchWord\":\"Debussy\",\"score\":5500}]}");
-                    return resp;
+            HttpResp response;
+            const auto endpoint = mode.load();
+            const QString path = req.path;
+            const QString id = req.query.queryItemValue(QStringLiteral("id"));
+            if (path.startsWith(QStringLiteral("/search/hot"))) {
+                response.body = R"({"code":200,"data":[{"searchWord":"Must not be requested"}]})";
+            } else if (endpoint == Primary && path == QStringLiteral("/personalized")) {
+                response.body = R"({"code":200,"result":[{"id":123456,"name":"Impressionist Mix","coverImgUrl":"//127.0.0.1/recommended.jpg","trackCount":15}]})";
+            } else if (endpoint == Primary && path == QStringLiteral("/personalized/newsong")) {
+                response.body = R"({"code":200,"result":[{"song":{"id":9001,"name":"Arabesque","duration":180000,"artists":[{"id":1,"name":"Claude"}],"hrMusic":{"sr":96000}}}]})";
+            } else if (endpoint == Secondary && path == QStringLiteral("/top/playlist")) {
+                response.body = R"({"code":200,"playlists":[{"id":654321,"name":"Top Playlists","picUrl":"http://127.0.0.1/top.jpg","trackCount":40}]})";
+            } else if (endpoint == Secondary && path == QStringLiteral("/top/song")) {
+                response.body = R"({"code":200,"data":[{"id":9002,"name":"Pavane"}]})";
+            } else if (endpoint == Toplist && path == QStringLiteral("/toplist")) {
+                response.body = R"({"code":200,"list":[{"id":334455,"name":"Top Chart","coverImgUrl":"http://127.0.0.1/chart.jpg","trackCount":2,"playCount":22,"description":"Chart"}]})";
+            } else if (endpoint == Slim && path == QStringLiteral("/cloudsearch")
+                       && req.query.queryItemValue(QStringLiteral("type")) == QStringLiteral("1000")
+                       && req.query.queryItemValue(QStringLiteral("keywords"), QUrl::FullyDecoded) == QStringLiteral("\u7CBE\u9009")
+                       && req.query.queryItemValue(QStringLiteral("offset")) == QStringLiteral("0")) {
+                response.body = R"({"code":200,"result":{"playlists":[{"id":111222,"name":"Curated Search"}]}})";
+            } else if ((endpoint == Slim && id == QStringLiteral("3779629")) || id == QStringLiteral("111222")) {
+                if (path == QStringLiteral("/playlist/detail")) {
+                    response.body = R"({"code":200,"playlist":{"id":111222,"trackCount":2,"tracks":[{"id":9003,"name":"Chart Song"},{"id":9004,"name":"Another Song"}]}})";
+                } else {
+                    response.status = 404;
                 }
-                if (req.path == QStringLiteral("/personalized")) {
-                    resp.status = 200;
-                    resp.body = QByteArrayLiteral("{\"code\":200,\"result\":[{\"id\":123456,\"name\":\"Impressionist Mix\",\"picUrl\":\"http://127.0.0.1/c.jpg\",\"trackCount\":15}]}");
-                    return resp;
-                }
-                if (req.path == QStringLiteral("/personalized/newsong")) {
-                    resp.status = 200;
-                    resp.body = QByteArrayLiteral("{\"code\":200,\"result\":[{\"id\":9001,\"name\":\"Arabesque\",\"picUrl\":\"http://127.0.0.1/a.jpg\",\"song\":{\"id\":9001,\"name\":\"Arabesque\",\"duration\":180000,\"artists\":[{\"id\":1,\"name\":\"Claude\"}],\"album\":{\"id\":2,\"name\":\"Piano Works\",\"picUrl\":\"http://127.0.0.1/a.jpg\"}}}]}");
-                    return resp;
-                }
-                resp.status = 404;
-                resp.body = QByteArrayLiteral("{\"code\":404}");
-                return resp;
+            } else {
+                response.status = 404;
             }
-            // Simulate primary endpoints returning 404 so service must fall back
-            if (req.path == QStringLiteral("/search/hot")) {
-                resp.status = 200;
-                resp.body = QByteArrayLiteral("{\"code\":200,\"result\":{\"hots\":[{\"first\":\"Ravel\",\"second\":1}]}}");
-                return resp;
-            }
-            if (req.path == QStringLiteral("/top/playlist")) {
-                resp.status = 200;
-                resp.body = QByteArrayLiteral("{\"code\":200,\"playlists\":[{\"id\":654321,\"name\":\"Top Playlist Fallback\",\"coverImgUrl\":\"http://127.0.0.1/fb.jpg\",\"trackCount\":40,\"creator\":{\"nickname\":\"Curator\"}}]}");
-                return resp;
-            }
-            if (req.path == QStringLiteral("/top/song")) {
-                resp.status = 200;
-                resp.body = QByteArrayLiteral("{\"code\":200,\"data\":[{\"id\":9002,\"name\":\"Pavane\",\"duration\":240000,\"artists\":[{\"id\":3,\"name\":\"Maurice\"}],\"album\":{\"id\":4,\"name\":\"Collected\",\"picUrl\":\"http://127.0.0.1/p.jpg\"}}]}");
-                return resp;
-            }
-            resp.status = 404;
-            resp.body = QByteArrayLiteral("{\"code\":404}");
-            return resp;
+            return response;
         });
         QVERIFY(server.listen());
 
@@ -1674,35 +1900,102 @@ private slots:
         ThemeManager theme(&settings);
         PlaybackController player(&engine, &settings, &theme);
         OnlineMusicController ctrl(&service, &cache, &settings, &player, nullptr, nullptr, nullptr);
+        auto* recMdl = qobject_cast<OnlinePlaylistListModel*>(ctrl.recommendedPlaylistsModel());
+        auto* newMdl = qobject_cast<OnlineTrackListModel*>(ctrl.newSongsModel());
+        QVERIFY(recMdl && newMdl);
 
-        // With empty URL, ensureDiscoverLoaded must not issue any HTTP requests
         ctrl.ensureDiscoverLoaded();
         QCOMPARE(server.requestCount(QStringLiteral("/")), 0);
         QVERIFY(!ctrl.discoverLoaded());
         QVERIFY(!ctrl.discoverLoading());
 
-        // Configure Netease URL -> ensureDiscoverLoaded populates from primary endpoints
         settings.setOnlineNeteaseApiUrl(server.baseUrl());
         ctrl.ensureDiscoverLoaded();
-        QTRY_VERIFY_WITH_TIMEOUT(ctrl.discoverLoaded() && !ctrl.discoverLoading(), 4000);
-        QCOMPARE(ctrl.hotSearches().size(), 1);
-        QCOMPARE(ctrl.hotSearches().first().toMap().value(QStringLiteral("word")).toString(), QStringLiteral("Debussy"));
-        auto* recMdl = qobject_cast<OnlinePlaylistListModel*>(ctrl.recommendedPlaylistsModel());
-        auto* newMdl = qobject_cast<OnlineTrackListModel*>(ctrl.newSongsModel());
-        QVERIFY(recMdl && newMdl);
+        QTRY_VERIFY_WITH_TIMEOUT(!ctrl.discoverLoading(), 4000);
+        QVERIFY(!ctrl.discoverLoaded());
+        QVERIFY(!ctrl.discoverError().isEmpty());
+        QCOMPARE(recMdl->count(), 0);
+        QCOMPARE(newMdl->count(), 0);
+
+        // A cold-start failure must recover without a manual refresh.
+        mode = Primary;
+        QTRY_VERIFY_WITH_TIMEOUT(ctrl.discoverLoaded() && !ctrl.discoverLoading(), 5000);
         QCOMPARE(recMdl->count(), 1);
+        QCOMPARE(recMdl->data(recMdl->index(0), OnlinePlaylistListModel::CoverUrlRole).toString(),
+                 QStringLiteral("https://127.0.0.1/recommended.jpg"));
         QCOMPARE(newMdl->count(), 1);
         QCOMPARE(newMdl->tracks().first().title, QStringLiteral("Arabesque"));
+        QCOMPARE(newMdl->tracks().first().artist, QStringLiteral("Claude"));
+        QCOMPARE(newMdl->tracks().first().formatBadge, QStringLiteral("Hi-Res"));
 
-        // Switch to fallback mode where primary endpoints 404 -> refreshDiscover succeeds via fallback endpoints
-        useFallbackMode = true;
+        if (!LocalBackendManager::findNodeExecutable().isEmpty()) {
+            QFile entry(dir.filePath(QStringLiteral("server.js")));
+            QVERIFY(entry.open(QIODevice::WriteOnly));
+            entry.close();
+            settings.setOnlineNeteaseServiceDir(dir.path());
+            settings.setOnlineAutoStartLocalServices(true);
+            LocalBackendManager manager(&settings);
+            OnlineMusicController readyCtrl(&service, &cache, &settings, nullptr, nullptr, nullptr, nullptr);
+            readyCtrl.setLocalBackendManager(&manager);
+            manager.startConfiguredServices();
+            QVERIFY(manager.neteaseRunning());
+            QTRY_VERIFY(readyCtrl.discoverLoaded());
+        }
+
+        mode = Secondary;
+        ctrl.refreshDiscover();
+        QTRY_VERIFY_WITH_TIMEOUT(!ctrl.discoverLoading(), 4000);
+        QVERIFY(ctrl.discoverLoaded());
+        QCOMPARE(recMdl->data(recMdl->index(0), OnlinePlaylistListModel::PlaylistIdRole).toString(), QStringLiteral("654321"));
+        QCOMPARE(recMdl->data(recMdl->index(0), OnlinePlaylistListModel::CoverUrlRole).toString(),
+                 QStringLiteral("http://127.0.0.1/top.jpg"));
+        QCOMPARE(newMdl->tracks().first().title, QStringLiteral("Pavane"));
+
+        mode = Toplist;
+        ctrl.refreshDiscover();
+        QTRY_VERIFY_WITH_TIMEOUT(!ctrl.discoverLoading(), 4000);
+        QVERIFY(ctrl.discoverLoaded());
+        QCOMPARE(recMdl->count(), 1);
+        QCOMPARE(recMdl->data(recMdl->index(0), OnlinePlaylistListModel::DescriptionRole).toString(), QStringLiteral("Chart"));
+        QCOMPARE(recMdl->data(recMdl->index(0), OnlinePlaylistListModel::PlayCountRole).toLongLong(), 22);
+        QCOMPARE(newMdl->count(), 0);
+
+        mode = Slim;
         ctrl.refreshDiscover();
         QTRY_VERIFY_WITH_TIMEOUT(!ctrl.discoverLoading(), 4000);
         QVERIFY(ctrl.discoverLoaded());
         QVERIFY(ctrl.discoverError().isEmpty());
-        QCOMPARE(ctrl.hotSearches().first().toMap().value(QStringLiteral("word")).toString(), QStringLiteral("Ravel"));
-        QCOMPARE(recMdl->count(), 1);
-        QCOMPARE(newMdl->tracks().first().title, QStringLiteral("Pavane"));
+        QVERIFY(ctrl.hotSearches().isEmpty());
+        QCOMPARE(server.requestCount(QStringLiteral("/search/hot")), 0);
+        QCOMPARE(recMdl->data(recMdl->index(0), OnlinePlaylistListModel::PlaylistIdRole).toString(), QStringLiteral("111222"));
+        QCOMPARE(newMdl->tracks().first().title, QStringLiteral("Chart Song"));
+
+        QVector<TrackInfo> limited;
+        bool limitedDone = false;
+        service.fetchNewSongs(1, [&](bool ok, QVector<TrackInfo> tracks, const QString&) {
+            if (ok) limited = std::move(tracks);
+            limitedDone = true;
+        });
+        QTRY_VERIFY(limitedDone);
+        QCOMPARE(limited.size(), 1);
+        QCOMPARE(limited.first().remoteId, QStringLiteral("9003"));
+
+        ctrl.playPlaylistById(QStringLiteral("111222"));
+        QTRY_COMPARE(player.queueCount(), 2);
+        QVERIFY(!ctrl.inDetail());
+        QCOMPARE(server.requestCount(QStringLiteral("/search/hot")), 0);
+
+        ctrl.openPlaylist(QStringLiteral("111222"));
+        auto* detailMdl = qobject_cast<OnlineTrackListModel*>(ctrl.detailTracksModel());
+        QVERIFY(detailMdl);
+        QTRY_COMPARE(detailMdl->count(), 2);
+        ctrl.downloadSelectedDetail({-1, 1, 1, 2});
+        QTRY_COMPARE(ctrl.activeDownloadCount(), 0);
+        const auto tasks = ctrl.downloadTasks();
+        QCOMPARE(tasks.size(), 1);
+        const auto selected = tasks.first().toMap().value(QStringLiteral("trackMap")).toMap();
+        QCOMPARE(selected.value(QStringLiteral("remoteId")).toString(), QStringLiteral("9004"));
+        ctrl.closeDetail();
 
         // Memory hygiene: search -> switching category clears previous category model; opening/closing detail clears detail tracks
         ctrl.search(QStringLiteral("Debussy"), QStringLiteral("songs"));
@@ -1710,10 +2003,7 @@ private slots:
         auto* albumsMdl = qobject_cast<OnlineAlbumListModel*>(ctrl.albumsModel());
         QVERIFY(songsMdl && albumsMdl);
 
-        useFallbackMode = false;
         ctrl.openAlbum(QStringLiteral("2"), QStringLiteral("Piano Works"), QStringLiteral("Claude"));
-        auto* detailMdl = qobject_cast<OnlineTrackListModel*>(ctrl.detailTracksModel());
-        QVERIFY(detailMdl != nullptr);
         ctrl.closeDetail();
         QVERIFY(!ctrl.inDetail());
         QCOMPARE(detailMdl->count(), 0);
@@ -1772,6 +2062,7 @@ private slots:
         QVERIFY(libCtrl.ingestDownloadedTrack(dlWav, QStringLiteral("netease"), QStringLiteral("9001")));
 
         // Discover newSongs on unifiedCtrl automatically reflects "done" downloadStatus and plays upgraded local track
+        mode = Primary;
         unifiedCtrl.refreshDiscover();
         QTRY_VERIFY_WITH_TIMEOUT(!unifiedCtrl.discoverLoading() && unifiedCtrl.discoverLoaded(), 4000);
         auto* uNewMdl = qobject_cast<OnlineTrackListModel*>(unifiedCtrl.newSongsModel());

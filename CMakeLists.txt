@@ -1,6 +1,13 @@
 cmake_minimum_required(VERSION 3.28)
 project(Virela VERSION 1.0.1 LANGUAGES C CXX)
 
+if(APPLE)
+    enable_language(OBJCXX)
+    set(CMAKE_OBJCXX_STANDARD 20)
+    set(CMAKE_OBJCXX_STANDARD_REQUIRED ON)
+    option(VIRELA_MACOS_BUNDLE "Build macOS .app bundle" ON)
+endif()
+
 option(VIRELA_BUILD_TESTS "Build automated unit tests" ON)
 option(VIRELA_ENABLE_ASAN "Enable AddressSanitizer/LeakSanitizer (Linux/Clang/GCC)" OFF)
 
@@ -26,6 +33,10 @@ if(VIRELA_BUILD_TESTS)
     find_package(Qt6 6.9 REQUIRED COMPONENTS Test)
 endif()
 
+if(UNIX AND NOT APPLE)
+    find_package(Qt6 6.9 QUIET COMPONENTS DBus)
+endif()
+
 find_package(FFmpeg REQUIRED)
 
 qt_standard_project_setup(
@@ -46,6 +57,10 @@ add_library(virela_miniaudio STATIC
 target_include_directories(virela_miniaudio PUBLIC third_party/miniaudio)
 if(UNIX AND NOT APPLE)
     target_link_libraries(virela_miniaudio PUBLIC dl pthread m)
+elseif(APPLE)
+    target_link_libraries(virela_miniaudio PUBLIC
+        "-framework CoreFoundation" "-framework CoreAudio" "-framework AudioToolbox" pthread m
+    )
 elseif(WIN32)
     target_link_libraries(virela_miniaudio PUBLIC ole32 uuid)
 endif()
@@ -61,6 +76,8 @@ target_compile_definitions(virela_sqlite3 PRIVATE
     SQLITE_OMIT_DEPRECATED=1
 )
 if(UNIX AND NOT APPLE)
+    target_link_libraries(virela_sqlite3 PUBLIC dl pthread m)
+elseif(APPLE)
     target_link_libraries(virela_sqlite3 PUBLIC dl pthread m)
 endif()
 
@@ -141,6 +158,18 @@ if(WIN32)
     )
 endif()
 
+if(APPLE)
+    list(APPEND VIRELA_CORE_SOURCES
+        src/platform/macos/MacWindowHelper.h
+        src/platform/macos/MacWindowHelper.mm
+    )
+elseif(UNIX AND Qt6DBus_FOUND)
+    list(APPEND VIRELA_CORE_SOURCES
+        src/platform/linux/LinuxMprisController.h
+        src/platform/linux/LinuxMprisController.cpp
+    )
+endif()
+
 add_library(virela_core STATIC ${VIRELA_CORE_SOURCES})
 target_include_directories(virela_core PUBLIC src)
 target_link_libraries(virela_core PUBLIC
@@ -170,6 +199,11 @@ if(WIN32)
     endif()
     target_compile_definitions(virela_core PUBLIC UNICODE _UNICODE NOMINMAX)
     set_target_properties(virela_core PROPERTIES AUTOMOC_MOC_OPTIONS "-D_WIN32")
+elseif(APPLE)
+    target_link_libraries(virela_core PRIVATE "-framework AppKit" "-framework QuartzCore")
+elseif(UNIX AND Qt6DBus_FOUND)
+    target_link_libraries(virela_core PUBLIC Qt6::DBus)
+    target_compile_definitions(virela_core PUBLIC VIRELA_HAS_DBUS_MPRIS=1)
 endif()
 
 if(MSVC)
@@ -193,7 +227,7 @@ qt_add_executable(virela
 
 qt_add_resources(virela "virela_app_icon"
     PREFIX "/"
-    FILES resources/virela.ico
+    FILES resources/virela.ico resources/virela.png
 )
 
 set_source_files_properties(qml/theme/DesignTokens.qml PROPERTIES
@@ -228,6 +262,9 @@ qt_add_qml_module(virela
         qml/components/QueueDrawer.qml
         qml/components/TrackInfoDialog.qml
         qml/components/VirelaConfirmDialog.qml
+        qml/components/VirelaMenuItem.qml
+        qml/components/TrackSelectionBar.qml
+        qml/components/TrackSelectionCheck.qml
         qml/views/TracksView.qml
         qml/views/AlbumsView.qml
         qml/views/ArtistsView.qml
@@ -262,9 +299,22 @@ set_target_properties(virela PROPERTIES
 )
 if(WIN32)
     set_target_properties(virela PROPERTIES OUTPUT_NAME "Virela")
+elseif(APPLE AND VIRELA_MACOS_BUNDLE)
+    set_target_properties(virela PROPERTIES
+        OUTPUT_NAME "Virela"
+        MACOSX_BUNDLE TRUE
+        MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/resources/Info.plist.in"
+        MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}"
+        MACOSX_BUNDLE_BUNDLE_VERSION "${PROJECT_VERSION}"
+    )
+elseif(UNIX AND NOT APPLE)
+    include(GNUInstallDirs)
+    install(TARGETS virela RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
+    install(FILES resources/virela.desktop DESTINATION "${CMAKE_INSTALL_DATADIR}/applications")
+    install(FILES resources/virela.png DESTINATION "${CMAKE_INSTALL_DATADIR}/icons/hicolor/256x256/apps")
 endif()
 
-if(UNIX AND NOT APPLE AND FFMPEG_ROOT)
+if(UNIX AND FFMPEG_ROOT)
     set_target_properties(virela PROPERTIES
         BUILD_RPATH "${FFMPEG_ROOT}/lib"
     )
@@ -285,7 +335,7 @@ if(VIRELA_BUILD_TESTS)
     function(virela_add_test test_name test_src)
         add_executable(${test_name} ${test_src})
         target_link_libraries(${test_name} PRIVATE virela_core Qt6::Test)
-        if(UNIX AND NOT APPLE AND FFMPEG_ROOT)
+        if(UNIX AND FFMPEG_ROOT)
             set_target_properties(${test_name} PROPERTIES BUILD_RPATH "${FFMPEG_ROOT}/lib")
         endif()
         add_test(NAME ${test_name} COMMAND ${test_name})

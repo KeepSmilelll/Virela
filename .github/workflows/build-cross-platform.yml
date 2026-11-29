@@ -1,0 +1,57 @@
+name: Build Linux and macOS
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            preset: linux-release
+            qt_arch: linux_gcc_64
+            executable: build/linux-release/virela
+          - os: macos-15
+            preset: macos-release
+            qt_arch: clang_64
+            executable: build/macos-release/Virela.app/Contents/MacOS/Virela
+    runs-on: ${{ matrix.os }}
+    env:
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build pkg-config ffmpeg libavformat-dev libavcodec-dev libavutil-dev libswresample-dev libgl-dev libegl-dev libxkbcommon-dev libdbus-1-dev
+
+      - name: Install macOS build dependencies
+        if: runner.os == 'macOS'
+        run: brew install ffmpeg ninja pkgconf
+
+      - name: Install Qt
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.9.1'
+          arch: ${{ matrix.qt_arch }}
+          modules: qtshadertools
+
+      - name: Configure
+        run: cmake --preset ${{ matrix.preset }} -DCMAKE_PREFIX_PATH="$QT_ROOT_DIR"
+
+      - name: Build
+        run: cmake --build --preset ${{ matrix.preset }} --parallel
+
+      - name: Test
+        run: ctest --preset ${{ matrix.preset }} --output-on-failure
+
+      - name: Smoke test
+        run: ${{ matrix.executable }} --smoke-test-exit

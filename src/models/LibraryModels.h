@@ -56,6 +56,7 @@ public:
     const QVector<TrackInfo>& tracks() const { return tracks_; }
     void setTracks(QVector<TrackInfo> tracks);
     void updateFavoriteForTrack(int64_t trackId, bool favorite);
+    void updateCoverHashForKey(const QString& trackKey, const QString& coverHash);
     void updateFavoriteForKey(const QString& trackKey, bool favorite);
 
     Q_INVOKABLE QVariantMap trackMapAt(int row) const;
@@ -248,7 +249,9 @@ public:
                                            const QString& onlineRemoteId);
     Q_INVOKABLE void releaseInactiveModels(const QString& activeSection);
 
-    bool findUpgradedLocalTrack(const QString& remoteId, TrackInfo& out) const;
+    bool findUpgradedLocalTrack(const QString& remoteId, TrackInfo& out, const QString& source = {}) const;
+    QString onlineTrackCoverHash(const QString& source, const QString& remoteId) const;
+    void updateOnlineTrackCoverHash(const QString& source, const QString& remoteId, const QString& coverHash);
 
     // Rich drag-and-drop URL expander (supports audio files, folders, .cue, .m3u/.m3u8)
     QVector<TrackInfo> expandDroppedUrls(const QList<QUrl>& urls);

@@ -10,6 +10,7 @@
 #include "online/StreamCacheManager.h"
 
 #include <QDir>
+#include <QPointer>
 #include <QFile>
 #include <QFileInfo>
 #include <QImage>
@@ -275,6 +276,18 @@ OnlineMusicController::OnlineMusicController(OnlineMusicService* service,
     , lyrics_(lyrics)
     , covers_(covers) {
     downloadPool_.setMaxThreadCount(2);
+    discoverRetryTimer_.setSingleShot(true);
+    connect(&discoverRetryTimer_, &QTimer::timeout, this, &OnlineMusicController::ensureDiscoverLoaded);
+
+    if (player_ && player_->engine() && library_) {
+        // Playback history can be inserted after the cover request has already finished.
+        connect(player_->engine(), &PlaybackEngine::trackStartedPlayback, this, [this](const TrackInfo& track) {
+            if (!track.isOnline()) return;
+            const QString coverUrl = OnlineMusicService::sizedCoverUrl(track.coverUrl, 500);
+            const QString hash = urlToCoverHash_.value(coverUrl);
+            if (!hash.isEmpty()) library_->updateOnlineTrackCoverHash(track.source, track.remoteId, hash);
+        });
+    }
 
     if (settings_) {
         lastDiscoverNeteaseUrl_ = settings_->onlineNeteaseApiUrl().trimmed();
@@ -282,7 +295,13 @@ OnlineMusicController::OnlineMusicController(OnlineMusicService* service,
             const QString currentNetease = settings_->onlineNeteaseApiUrl().trimmed();
             if (currentNetease != lastDiscoverNeteaseUrl_) {
                 lastDiscoverNeteaseUrl_ = currentNetease;
+                discoverRetryTimer_.stop();
+                ++discoverSeq_;
+                discoverRetryOnReady_ = false;
+                discoverLoading_ = false;
                 discoverLoaded_ = false;
+                recommendedPlaylistsModel_.setPlaylists({});
+                newSongsModel_.setTracks({});
                 discoverError_.clear();
                 emit discoverChanged();
             }
@@ -345,12 +364,13 @@ void OnlineMusicController::ensureDiscoverLoaded() {
 }
 
 void OnlineMusicController::refreshDiscover() {
+    discoverRetryTimer_.stop();
+    hotSearches_.clear();
     const quint64 seq = ++discoverSeq_;
     if (!service_ || !isNeteaseConfigured()) {
         discoverLoading_ = false;
         discoverLoaded_ = false;
         discoverError_.clear();
-        hotSearches_.clear();
         recommendedPlaylistsModel_.setPlaylists({});
         newSongsModel_.setTracks({});
         emit discoverChanged();
@@ -363,62 +383,42 @@ void OnlineMusicController::refreshDiscover() {
     emit discoverChanged();
 
     struct DiscoverState {
-        int remaining = 3;
+        int remaining = 2;
         int successes = 0;
         QString firstError;
-        QVariantList hotList;
         QVector<OnlinePlaylistItem> playlists;
         QVector<TrackInfo> newSongs;
     };
     auto state = std::make_shared<DiscoverState>();
 
-    auto finalizeIfDone = [this, seq, state]() {
-        if (--state->remaining > 0) return;
-        if (seq != discoverSeq_) return;
+    auto finalizeIfDone = [this, guard = QPointer(this), seq, state]() {
+        if (--state->remaining > 0 || !guard || seq != discoverSeq_) return;
 
-        if (!state->hotList.isEmpty()) {
-            hotSearches_ = std::move(state->hotList);
-        }
-        if (!state->playlists.isEmpty()) {
-            recommendedPlaylistsModel_.setPlaylists(state->playlists);
-        }
-        if (!state->newSongs.isEmpty()) {
-            newSongsModel_.setTracks(state->newSongs);
-            syncModelDownloadStatuses(newSongsModel_, state->newSongs);
-        }
-
+        recommendedPlaylistsModel_.setPlaylists(std::move(state->playlists));
+        newSongsModel_.setTracks(std::move(state->newSongs));
+        syncModelDownloadStatuses(newSongsModel_, newSongsModel_.tracks());
         discoverLoading_ = false;
-        discoverLoaded_ = (state->successes > 0);
-        if (state->successes == 0) {
-            discoverError_ = !state->firstError.isEmpty()
-                ? state->firstError
-                : tr("Unable to load online discovery data.");
-        } else {
+        discoverLoaded_ = state->successes > 0;
+        if (discoverLoaded_) {
+            discoverRetryTimer_.stop();
+            discoverStartup_ = false;
             discoverError_.clear();
+        } else {
+            discoverError_ = state->firstError.isEmpty()
+                ? tr("Unable to load online discovery data.") : state->firstError;
+            static constexpr int retryDelays[] = {1200, 2200, 3500};
+            constexpr int maxRetries = sizeof(retryDelays) / sizeof(retryDelays[0]);
+            if (discoverRetryOnReady_) {
+                discoverRetryTimer_.start(0);
+            } else if (discoverStartup_ && discoverRetries_ < maxRetries) {
+                discoverRetryTimer_.start(retryDelays[discoverRetries_++]);
+            } else {
+                discoverStartup_ = false;
+            }
         }
+        discoverRetryOnReady_ = false;
         emit discoverChanged();
     };
-
-    service_->fetchHotSearch(18, [state, finalizeIfDone](bool ok, QVector<OnlineHotSearchItem> items, QString err) {
-        if (ok && !items.isEmpty()) {
-            ++state->successes;
-            QVariantList list;
-            list.reserve(items.size());
-            for (const auto& item : items) {
-                list.append(QVariantMap{
-                    {QStringLiteral("word"), item.searchWord},
-                    {QStringLiteral("content"), item.content},
-                    {QStringLiteral("iconUrl"), item.iconUrl},
-                    {QStringLiteral("score"), item.score},
-                    {QStringLiteral("iconType"), item.iconType}
-                });
-            }
-            state->hotList = std::move(list);
-        } else if (!err.isEmpty() && state->firstError.isEmpty()) {
-            state->firstError = err;
-        }
-        finalizeIfDone();
-    });
 
     service_->fetchRecommendedPlaylists(12, [state, finalizeIfDone](bool ok, QVector<OnlinePlaylistItem> playlists, QString err) {
         if (ok && !playlists.isEmpty()) {
@@ -474,12 +474,9 @@ void OnlineMusicController::search(const QString& query, const QString& type) {
     if (!service_) return;
     const QString q = query.trimmed();
 
-    if (q.contains(QStringLiteral("playlist"), Qt::CaseInsensitive)) {
-        const QString playlistId = OnlineMusicService::extractPlaylistId(q);
-        if (!playlistId.isEmpty()) {
-            openPlaylist(playlistId);
-            return;
-        }
+    if (!detectPlaylistLinkId(q).isEmpty()) {
+        parseAndOpenPlaylist(q);
+        return;
     }
 
     closeDetail();
@@ -560,32 +557,24 @@ void OnlineMusicController::search(const QString& query, const QString& type) {
 }
 
 void OnlineMusicController::parseAndOpenPlaylist(const QString& playlistIdOrUrl) {
-    const QString pid = OnlineMusicService::extractPlaylistId(playlistIdOrUrl);
-    if (pid.isEmpty()) {
-        setError(tr("Could not recognize a Netease playlist ID or URL."));
+    const auto link = OnlineMusicService::parsePlaylistLink(playlistIdOrUrl);
+    if (!link.isValid()) {
+        setError(tr("Could not recognize a playlist ID or URL."));
         if (player_) player_->showToast(errorMessage_);
         return;
     }
-    openPlaylist(pid);
+    openPlaylist(link.id, {}, {}, {}, {}, link.source);
 }
 
 QString OnlineMusicController::detectPlaylistLinkId(const QString& input) const {
-    const QString trimmed = input.trimmed();
-    if (trimmed.isEmpty()) return {};
+    const auto link = OnlineMusicService::parsePlaylistLink(input);
+    // Short bare numbers are more likely to be search terms.
+    return link.id == input.trimmed() && link.id.size() < 6 ? QString() : link.id;
+}
 
-    static const QRegularExpression kPureDigits(QStringLiteral("^\\d+$"));
-    if (kPureDigits.match(trimmed).hasMatch()) {
-        return trimmed.size() >= 6 ? trimmed : QString();
-    }
-
-    const bool hasHint = trimmed.contains(QStringLiteral("music.163.com"), Qt::CaseInsensitive)
-        || trimmed.contains(QStringLiteral("playlist"), Qt::CaseInsensitive)
-        || trimmed.contains(QStringLiteral("http://"), Qt::CaseInsensitive)
-        || trimmed.contains(QStringLiteral("https://"), Qt::CaseInsensitive);
-    if (!hasHint) {
-        return {};
-    }
-    return OnlineMusicService::extractPlaylistId(trimmed);
+QString OnlineMusicController::detectPlaylistLinkSource(const QString& input) const {
+    if (detectPlaylistLinkId(input).isEmpty()) return {};
+    return OnlineMusicService::parsePlaylistLink(input).source;
 }
 
 void OnlineMusicController::openAlbum(const QString& albumId,
@@ -669,13 +658,17 @@ void OnlineMusicController::openPlaylist(const QString& playlistId,
                                          const QString& title,
                                          const QString& creator,
                                          const QString& coverUrl,
-                                         const QString& description) {
+                                         const QString& description,
+                                         const QString& source) {
     if (!service_) return;
+    auto link = OnlineMusicService::parsePlaylistLink(playlistId);
+    if (link.id == playlistId.trimmed() && !source.isEmpty()) link.source = source;
     ++searchSeq_;
     const quint64 seq = ++detailSeq_;
     inDetail_ = true;
     detailType_ = QStringLiteral("playlist");
-    detailRemoteId_ = playlistId;
+    detailSource_ = link.source.isEmpty() ? QStringLiteral("netease") : link.source;
+    detailRemoteId_ = link.id;
     detailTitle_ = title.isEmpty() ? tr("Playlist #%1").arg(playlistId) : title;
     detailSubtitle_ = creator;
     detailCoverUrl_ = coverUrl;
@@ -686,13 +679,14 @@ void OnlineMusicController::openPlaylist(const QString& playlistId,
 
     setBusy(true);
     setError({});
-    service_->fetchPlaylistDetail(playlistId, [this, seq](OnlinePlaylistDetail detail) {
-        if (seq != detailSeq_) return;
+    service_->fetchPlaylistDetail(playlistId, [this, guard = QPointer(this), seq](OnlinePlaylistDetail detail) {
+        if (!guard || seq != detailSeq_) return;
         setBusy(false);
         if (!detail.ok) {
             setError(detail.error);
             return;
         }
+        detailSource_ = detail.info.source;
         if (!detail.info.name.isEmpty()) detailTitle_ = detail.info.name;
         if (!detail.info.creator.isEmpty()) {
             detailSubtitle_ = tr("by %1 · %2 track(s)").arg(detail.info.creator).arg(detail.tracks.size());
@@ -704,7 +698,20 @@ void OnlineMusicController::openPlaylist(const QString& playlistId,
         detailTracksModel_.setTracks(detail.tracks);
         syncModelDownloadStatuses(detailTracksModel_, detail.tracks);
         emit detailChanged();
-    });
+    }, detailSource_);
+}
+
+void OnlineMusicController::playPlaylistById(const QString& playlistId, const QString& source) {
+    if (!service_ || !player_) return;
+    const quint64 seq = ++quickPlaySeq_;
+    service_->fetchPlaylistDetail(playlistId, [this, guard = QPointer(this), seq](OnlinePlaylistDetail detail) {
+        if (!guard || seq != quickPlaySeq_) return;
+        if (!detail.ok || detail.tracks.isEmpty()) {
+            player_->showToast(detail.error.isEmpty() ? tr("No tracks returned for playlist.") : detail.error);
+            return;
+        }
+        player_->playTracks(resolvePlaybackTracks(detail.tracks), 0);
+    }, source);
 }
 
 void OnlineMusicController::closeDetail() {
@@ -712,6 +719,7 @@ void OnlineMusicController::closeDetail() {
     ++detailSeq_;
     inDetail_ = false;
     detailType_.clear();
+    detailSource_ = QStringLiteral("netease");
     detailRemoteId_.clear();
     detailTitle_.clear();
     detailSubtitle_.clear();
@@ -727,7 +735,7 @@ void OnlineMusicController::closeDetail() {
 TrackInfo OnlineMusicController::resolvePlaybackTrack(const TrackInfo& track) const {
     if (track.isOnline() && library_) {
         TrackInfo upgraded;
-        if (library_->findUpgradedLocalTrack(track.remoteId, upgraded)) {
+        if (library_->findUpgradedLocalTrack(track.remoteId, upgraded, track.source)) {
             return upgraded;
         }
     }
@@ -750,7 +758,7 @@ void OnlineMusicController::syncModelDownloadStatuses(OnlineTrackListModel& mode
         QString status = trackDownloadStatus_.value(key);
         if (status.isEmpty() && library_ && t.isOnline()) {
             TrackInfo dummy;
-            if (library_->findUpgradedLocalTrack(t.remoteId, dummy)) {
+            if (library_->findUpgradedLocalTrack(t.remoteId, dummy, t.source)) {
                 status = QStringLiteral("done");
                 trackDownloadStatus_.insert(key, status);
             }
@@ -911,15 +919,19 @@ void OnlineMusicController::downloadNewSongAt(int index) {
     enqueueDownloadTrack(newSongsModel_.tracks()[index]);
 }
 
-void OnlineMusicController::downloadAllDetail() {
+void OnlineMusicController::downloadSelectedDetail(const QList<int>& indices) {
     const auto& tracks = detailTracksModel_.tracks();
-    if (tracks.isEmpty()) return;
+    QSet<QString> selectedKeys;
     int queued = 0;
-    for (const TrackInfo& t : tracks) {
-        if (t.isOnline() && !pendingDownloadKeys_.contains(t.trackKey())) {
-            enqueueDownloadTrack(t);
-            ++queued;
-        }
+    for (const int index : indices) {
+        if (index < 0 || index >= tracks.size()) continue;
+        const TrackInfo& track = tracks[index];
+        if (!track.isOnline()) continue;
+        const QString key = track.trackKey();
+        if (selectedKeys.contains(key) || pendingDownloadKeys_.contains(key)) continue;
+        selectedKeys.insert(key);
+        enqueueDownloadTrack(track);
+        ++queued;
     }
     if (player_ && queued > 0) {
         player_->showToast(tr("Queued %1 track(s) for download").arg(queued));
@@ -1028,7 +1040,7 @@ void OnlineMusicController::startDownloadJob(const TrackInfo& track) {
         job->lyrics = std::move(res);
         job->lyricsDone = true;
         tryFinalizeDownloadJob(job);
-    });
+    }, track.source);
 
     // 3. Zero-traffic check: completed cache file -> active stream session -> resolve fresh URL
     const QString completedPath = cache_->findCompletedCacheFile(job->cacheKey);
@@ -1236,9 +1248,21 @@ void OnlineMusicController::setLocalBackendManager(LocalBackendManager* manager)
         disconnect(localBackends_, nullptr, this, nullptr);
     }
     localBackends_ = manager;
+    localNeteaseRunning_ = neteaseServiceRunning();
     if (localBackends_) {
-        connect(localBackends_, &LocalBackendManager::statusChanged,
-                this, &OnlineMusicController::localServicesChanged);
+        connect(localBackends_, &LocalBackendManager::statusChanged, this, [this]() {
+            const bool running = neteaseServiceRunning();
+            const bool justStarted = running && !localNeteaseRunning_;
+            localNeteaseRunning_ = running;
+            if (justStarted && !discoverLoaded_) {
+                if (!discoverLoading_) {
+                    ensureDiscoverLoaded();
+                } else {
+                    discoverRetryOnReady_ = true;
+                }
+            }
+            emit localServicesChanged();
+        });
     }
     emit localServicesChanged();
 }
@@ -1333,33 +1357,41 @@ void OnlineMusicController::onCurrentTrackChanged(const TrackInfo& track) {
     }
 
     if (service_) {
-        service_->fetchLyrics(track.remoteId, [this, reqKey](OnlineLyricsResult res) {
-            if (activeTrackKey_ != reqKey || !lyrics_) return;
+        service_->fetchLyrics(track.remoteId, [this, guard = QPointer(this), reqKey](OnlineLyricsResult res) {
+            if (!guard || activeTrackKey_ != reqKey || !lyrics_) return;
             if (!res.ok) return;
             const QString primary = !res.yrc.trimmed().isEmpty() ? res.yrc : res.lrc;
             if (!primary.trimmed().isEmpty()) {
                 lyrics_->loadRawLyrics(primary, res.tlyric, res.sourceLabel);
             }
-        });
+        }, track.source);
 
-        if (!track.coverUrl.isEmpty() && covers_ && player_) {
+        if (covers_) {
             const QString coverUrl = OnlineMusicService::sizedCoverUrl(track.coverUrl, 500);
-            const QString cachedHash = urlToCoverHash_.value(coverUrl);
+            QString cachedHash = urlToCoverHash_.value(coverUrl, track.coverHash);
+            if (cachedHash.isEmpty() && library_) {
+                cachedHash = library_->onlineTrackCoverHash(track.source, track.remoteId);
+            }
             if (!cachedHash.isEmpty()) {
                 const QImage img = covers_->loadCover(cachedHash, 360);
                 if (!img.isNull()) {
-                    player_->applyExternalCover(reqKey, cachedHash, img);
+                    if (library_) library_->updateOnlineTrackCoverHash(track.source, track.remoteId, cachedHash);
+                    if (activeTrackKey_ == reqKey && player_) player_->applyExternalCover(reqKey, cachedHash, img);
                     return;
                 }
             }
-            service_->fetchCoverBytes(QUrl(coverUrl), [this, reqKey, coverUrl](bool ok, QByteArray bytes) {
-                if (!ok || bytes.isEmpty() || !covers_) return;
+            if (coverUrl.isEmpty()) return;
+            service_->fetchCoverBytes(QUrl(coverUrl),
+                                      [this, guard = QPointer(this), reqKey, coverUrl,
+                                       source = track.source, remoteId = track.remoteId](bool ok, QByteArray bytes) {
+                if (!guard || !ok || bytes.isEmpty() || !covers_) return;
                 const QString hash = covers_->storeRawImageBytes(bytes);
                 if (hash.isEmpty()) return;
                 if (urlToCoverHash_.size() >= 32) {
                     urlToCoverHash_.clear();
                 }
                 urlToCoverHash_.insert(coverUrl, hash);
+                if (library_) library_->updateOnlineTrackCoverHash(source, remoteId, hash);
                 if (activeTrackKey_ != reqKey || !player_) return;
                 const QImage img = covers_->loadCover(hash, 360);
                 if (!img.isNull()) {

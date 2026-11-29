@@ -34,9 +34,12 @@
 #include <QLocalSocket>
 #include <QLockFile>
 #include <QMouseEvent>
+#include <QNetworkAccessManager>
+#include <QNetworkRequest>
 #include <QPixmapCache>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
+#include <QQmlNetworkAccessManagerFactory>
 #include <QQuickStyle>
 #include <QQuickWindow>
 #include <QScreen>
@@ -53,6 +56,30 @@
 #endif
 
 namespace {
+
+class QmlHttpNetworkAccessManager final : public QNetworkAccessManager {
+public:
+    using QNetworkAccessManager::QNetworkAccessManager;
+
+protected:
+    QNetworkReply* createRequest(Operation operation, const QNetworkRequest& original,
+                                 QIODevice* outgoingData) override {
+        const QString scheme = original.url().scheme();
+        if (scheme != QStringLiteral("http") && scheme != QStringLiteral("https")) {
+            return QNetworkAccessManager::createRequest(operation, original, outgoingData);
+        }
+        QNetworkRequest request(original);
+        request.setAttribute(QNetworkRequest::Http2AllowedAttribute, false);
+        return QNetworkAccessManager::createRequest(operation, request, outgoingData);
+    }
+};
+
+class QmlNetworkFactory final : public QQmlNetworkAccessManagerFactory {
+public:
+    QNetworkAccessManager* create(QObject* parent) override {
+        return new QmlHttpNetworkAccessManager(parent);
+    }
+};
 
 constexpr int kActivationTimeoutMs = 5000;
 constexpr qint64 kMaxLaunchBytes = 1024 * 1024;
@@ -164,12 +191,12 @@ int main(int argc, char* argv[]) {
     app.setApplicationName(QStringLiteral("Virela"));
     app.setApplicationVersion(QStringLiteral("1.0.1"));
     app.setOrganizationName(QStringLiteral("Virela"));
-    app.setWindowIcon(QIcon(QStringLiteral(":/resources/virela.ico")));
-#ifdef _WIN32
-    // Manage application exit explicitly so minimizing to system tray or toggling Mini Mode
-    // never terminates the background player unexpectedly.
-    app.setQuitOnLastWindowClosed(false);
+    const QPixmap icon(QStringLiteral(":/resources/virela.png"));
+    app.setWindowIcon(icon.isNull() ? QIcon(QStringLiteral(":/resources/virela.ico")) : QIcon(icon));
+#ifdef Q_OS_LINUX
+    app.setDesktopFileName(QStringLiteral("virela"));
 #endif
+    app.setQuitOnLastWindowClosed(false);
 
     QCommandLineParser parser;
     parser.addHelpOption();
@@ -337,7 +364,9 @@ int main(int argc, char* argv[]) {
     qmlRegisterType<virela::EqCurveItem>("Virela.UI", 1, 0, "EqCurveItem");
     qmlRegisterType<virela::FluidAuroraItem>("Virela.UI", 1, 0, "FluidAuroraItem");
 
+    QmlNetworkFactory qmlNetworkFactory;
     QQmlApplicationEngine qmlEngine;
+    qmlEngine.setNetworkAccessManagerFactory(&qmlNetworkFactory);
     qmlEngine.addImageProvider(QStringLiteral("cover"), coverProvider);
     qmlEngine.addImageProvider(QStringLiteral("icon"), new virela::IconImageProvider());
     themeManager.setQmlEngine(&qmlEngine);
@@ -369,6 +398,7 @@ int main(int argc, char* argv[]) {
         mainWin->installEventFilter(new OutsideSearchFocusFilter(mainWin));
         platform->setWindowBackdrop(mainWin, themeManager.backdropMode(), themeManager.isDark());
         mainWin->show();
+        platform->setMediaSessionPlayer(&playerController);
         platform->initMediaSession(mainWin);
         platform->initTray(QStringLiteral("Virela"));
         platform->setGlobalHotkeysEnabled(settings.globalHotkeysEnabled());

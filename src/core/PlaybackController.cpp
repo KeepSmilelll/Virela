@@ -293,9 +293,10 @@ QString PlaybackController::outputStatusBadge() const {
         ? QString::number(outputStatus_.sampleRate / 1000) + QStringLiteral(" kHz")
         : QString::number(khz, 'f', 1) + QStringLiteral(" kHz");
     if (outputStatus_.exclusiveActive) {
+        const QString backend = PlatformBridge::nativeAudioBackendName();
         return outputStatus_.bitPerfectActive
-            ? QStringLiteral("WASAPI Exclusive · Bit-Perfect · %1").arg(sr)
-            : QStringLiteral("WASAPI Exclusive · %1 · %2").arg(sr, outputStatus_.hardwareFormat);
+            ? QStringLiteral("%1 Exclusive · Bit-Perfect · %2").arg(backend, sr)
+            : QStringLiteral("%1 Exclusive · %2 · %3").arg(backend, sr, outputStatus_.hardwareFormat);
     }
     return QStringLiteral("Shared · %1").arg(sr);
 }

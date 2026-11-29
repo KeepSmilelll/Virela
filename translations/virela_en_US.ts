@@ -31,6 +31,11 @@
     <message><source>Meting Service Dir</source><translation>Meting Service Dir</translation></message>
     <message><source>Not set</source><translation>Not set</translation></message>
     <message><source>Choose</source><translation>Choose</translation></message>
+    <message><source>Audio Engine &amp; %1 Output</source><translation>Audio Engine &amp; %1 Output</translation></message>
+    <message><source>%1 Exclusive Mode</source><translation>%1 Exclusive Mode</translation></message>
+    <message><source>Request exclusive access to the output device for bit-perfect playback.</source><translation>Request exclusive access to the output device for bit-perfect playback.</translation></message>
+    <message><source>Desktop Integration</source><translation>Desktop Integration</translation></message>
+    <message><source>MPRIS2 exposes playback controls to your desktop and media keys.</source><translation>MPRIS2 exposes playback controls to your desktop and media keys.</translation></message>
 </context>
 <context>
     <name>NavigationRail</name>
@@ -93,6 +98,7 @@ Drop audio files anywhere to start listening</translation></message>
 </context>
 <context>
     <name>OnlineMusicView</name>
+    <message><source>Download Selected (%1)</source><translation>Download Selected (%1)</translation></message>
     <message><source>Loading curated playlists and new releases...</source><translation>Loading curated playlists and new releases...</translation></message>
     <message><source>Use the top search bar to find songs.</source><translation>Use the top search bar to find songs.</translation></message>
     <message><source>Open Playlist</source><translation>Open Playlist</translation></message>
@@ -102,6 +108,8 @@ Drop audio files anywhere to start listening</translation></message>
     <message><source>Connect a Netease or Meting music source to start searching.</source><translation>Connect a Netease or Meting music source to start searching.</translation></message>
     <message><source>Try a different keyword or category.</source><translation>Try a different keyword or category.</translation></message>
     <message><source>Use the top search bar to find songs, albums, artists, or playlists.</source><translation>Use the top search bar to find songs, albums, artists, or playlists.</translation></message>
+    <message><source>Retry</source><translation>Retry</translation></message>
+    <message><source>Online discovery is temporarily unreachable (%1). Showing local music highlights.</source><translation>Online discovery is temporarily unreachable (%1). Showing local music highlights.</translation></message>
 </context>
 <context>
     <name>VirelaConfirmDialog</name>
@@ -137,5 +145,24 @@ Drop audio files anywhere to start listening</translation></message>
     <message><source>Could not update the local library.</source><translation>Could not update the local library.</translation></message>
     <message><source>Removed %1 track(s). Kept %2 because their audio could not be moved to the Recycle Bin.</source><translation>Removed %1 track(s). Kept %2 because their audio could not be moved to the Recycle Bin.</translation></message>
     <message><source>Removed %1 track(s) from the library.</source><translation>Removed %1 track(s) from the library.</translation></message>
+</context>
+<context>
+    <name>SearchSuggestionsPopover</name>
+    <message><source>Open QQ Music Playlist #%1</source><translation>Open QQ Music Playlist #%1</translation></message>
+    <message><source>Open Netease Playlist #%1</source><translation>Open Netease Playlist #%1</translation></message>
+</context>
+<context>
+    <name>virela::OnlineMusicService</name>
+    <message><source>Invalid playlist ID or URL.</source><translation>Invalid playlist ID or URL.</translation></message>
+    <message><source>QQ Music playlist not found.</source><translation>QQ Music playlist not found.</translation></message>
+    <message><source>No tracks returned for playlist.</source><translation>No tracks returned for playlist.</translation></message>
+    <message><source>No discovery results returned.</source><translation>No discovery results returned.</translation></message>
+    <message><source>No playable QQ Music stream was found.</source><translation>No playable QQ Music stream was found.</translation></message>
+</context>
+<context>
+    <name>virela::OnlineMusicController</name>
+    <message><source>Could not recognize a playlist ID or URL.</source><translation>Could not recognize a playlist ID or URL.</translation></message>
+    <message><source>No tracks returned for playlist.</source><translation>No tracks returned for playlist.</translation></message>
+    <message><source>Unable to load online discovery data.</source><translation>Unable to load online discovery data.</translation></message>
 </context>
 </TS>

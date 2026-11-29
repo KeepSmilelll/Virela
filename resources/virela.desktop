@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Virela
+Comment=Play local and online music
+Comment[zh_CN]=播放本地与在线音乐
+Exec=virela %F
+Icon=virela
+Terminal=false
+Categories=AudioVideo;Audio;Player;
+MimeType=audio/flac;audio/mpeg;audio/wav;audio/x-wav;audio/ogg;audio/mp4;audio/x-aiff;

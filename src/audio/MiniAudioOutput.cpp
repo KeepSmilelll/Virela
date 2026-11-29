@@ -1,4 +1,5 @@
 #include "audio/MiniAudioOutput.h"
+#include "platform/PlatformBridge.h"
 
 #define MA_NO_DECODING
 #define MA_NO_ENCODING
@@ -276,7 +277,8 @@ bool MiniAudioOutput::open(const OutputConfig& config,
             }
         }
         if (!opened) {
-            fallbackMsg = QStringLiteral("WASAPI Exclusive unavailable (device busy or format unsupported); fell back to Shared mode.");
+            fallbackMsg = QStringLiteral("%1 Exclusive unavailable (device busy or format unsupported); fell back to Shared mode.")
+                .arg(PlatformBridge::nativeAudioBackendName());
         }
     }
 

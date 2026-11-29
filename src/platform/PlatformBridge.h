@@ -14,13 +14,25 @@ class QWindow;
 
 namespace virela {
 
+class PlaybackController;
+
 class PlatformBridge : public QObject {
     Q_OBJECT
     Q_PROPERTY(bool quitting READ isQuitting NOTIFY quittingChanged)
+    Q_PROPERTY(bool traySupported READ traySupported CONSTANT)
+    Q_PROPERTY(bool globalHotkeysSupported READ globalHotkeysSupported CONSTANT)
+    Q_PROPERTY(bool mprisSupported READ mprisSupported CONSTANT)
+    Q_PROPERTY(QString audioBackendName READ audioBackendName CONSTANT)
 
 public:
     explicit PlatformBridge(QObject* parent = nullptr) : QObject(parent) {}
     ~PlatformBridge() override = default;
+
+    virtual bool traySupported() const { return false; }
+    virtual bool globalHotkeysSupported() const { return false; }
+    virtual bool mprisSupported() const { return false; }
+    QString audioBackendName() const { return nativeAudioBackendName(); }
+    static QString nativeAudioBackendName();
 
     bool isQuitting() const noexcept { return quitting_; }
     void markQuitting() {
@@ -49,6 +61,7 @@ public:
     virtual void shutdownTray() {}
 
     // Windows SMTC Lock Screen & Media Keys (Phase 3 WinRT/COM interop)
+    virtual void setMediaSessionPlayer(PlaybackController* player) { Q_UNUSED(player); }
     virtual void initMediaSession(QWindow* window) { Q_UNUSED(window); }
     virtual void updateMediaSessionTrack(const TrackInfo& track, const QImage& thumbnail) {
         Q_UNUSED(track);

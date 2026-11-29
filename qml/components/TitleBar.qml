@@ -29,6 +29,7 @@ Rectangle {
     implicitHeight: DesignTokens.titleBarHeight
     color: "transparent"
 
+    readonly property bool macCaption: Qt.platform.os === "osx"
     readonly property bool searchFocused: searchInput.activeFocus
     readonly property real _dpr: root.Screen.devicePixelRatio || 1.0
 
@@ -176,8 +177,48 @@ Rectangle {
         RowLayout {
             spacing: 9
             Layout.fillWidth: false
-            Layout.preferredWidth: rightControlsRow.implicitWidth
-                - (titleLayout.anchors.leftMargin - titleLayout.anchors.rightMargin)
+            Layout.preferredWidth: Math.max(root.macCaption ? trafficLights.implicitWidth + 37 : 0,
+                rightControlsRow.implicitWidth - (titleLayout.anchors.leftMargin - titleLayout.anchors.rightMargin))
+
+            Row {
+                id: trafficLights
+                visible: root.macCaption
+                spacing: 8
+
+                Repeater {
+                    model: root.macCaption ? ["#ff5f57", "#febc2e", "#28c840"] : []
+                    delegate: Rectangle {
+                        required property int index
+                        required property string modelData
+                        width: 13
+                        height: 13
+                        radius: width / 2
+                        color: modelData
+                        border.width: 1
+                        border.color: Qt.darker(modelData, 1.14)
+                        opacity: root.Window.window && root.Window.window.active ? 1.0 : 0.52
+
+                        IconGlyph {
+                            anchors.centerIn: parent
+                            name: index === 0 ? "close" : (index === 1 ? "minimize" : "maximize")
+                            size: 8
+                            color: Qt.darker(modelData, 2.1)
+                            visible: trafficMouse.containsMouse
+                        }
+
+                        MouseArea {
+                            id: trafficMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            onClicked: {
+                                if (index === 0) root.closeClicked()
+                                else if (index === 1) root.minimizeClicked()
+                                else root.maximizeRestoreClicked()
+                            }
+                        }
+                    }
+                }
+            }
 
             BarActionBtn {
                 id: railToggleBtn
@@ -381,7 +422,7 @@ Rectangle {
                         Text {
                             id: kbdHintTxt
                             anchors.centerIn: parent
-                            text: "Ctrl+K"
+                            text: root.macCaption ? "⌘K" : "Ctrl+K"
                             color: DesignTokens.textTertiary
                             font.family: DesignTokens.fontFamily
                             font.pixelSize: 10
@@ -463,6 +504,7 @@ Rectangle {
             }
 
             Rectangle {
+                visible: !root.macCaption
                 implicitWidth: 1
                 implicitHeight: 14
                 color: DesignTokens.borderOuter
@@ -471,6 +513,7 @@ Rectangle {
             }
 
             BarActionBtn {
+                visible: !root.macCaption
                 implicitWidth: 34
                 iconName: "minimize"
                 iconSize: 13
@@ -478,6 +521,7 @@ Rectangle {
             }
 
             BarActionBtn {
+                visible: !root.macCaption
                 implicitWidth: 34
                 iconName: root.isMaximized ? "restore" : "maximize"
                 iconSize: 12
@@ -485,6 +529,7 @@ Rectangle {
             }
 
             BarActionBtn {
+                visible: !root.macCaption
                 isClose: true
                 iconName: "close"
                 iconSize: 13

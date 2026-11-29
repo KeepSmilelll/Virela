@@ -11,6 +11,7 @@ Item {
     property string query: ""
     property bool onlineConfigured: false
     property string playlistLinkId: ""
+    property string playlistLinkSource: ""
     property int bottomClearance: DesignTokens.dockClearance
     property var localResults: ({ totalTracks: 0, tracks: [], albums: [], artists: [] })
     property var anchorRect: ({ x: 200, y: 7, width: 460, height: 32 })
@@ -78,7 +79,7 @@ Item {
                 width: scrollView.width
                 spacing: 4
 
-                // 1. Detected Netease Playlist Link / ID Banner
+                // 1. Detected Playlist Link / ID Banner
                 Rectangle {
                     visible: root.playlistLinkId.length > 0
                     Layout.fillWidth: true
@@ -97,7 +98,9 @@ Item {
                         IconGlyph { name: "link"; size: 15; color: DesignTokens.accent }
                         Text {
                             Layout.fillWidth: true
-                            text: qsTr("Open Netease Playlist #%1").arg(root.playlistLinkId)
+                            text: (root.playlistLinkSource === "tencent"
+                                ? qsTr("Open QQ Music Playlist #%1")
+                                : qsTr("Open Netease Playlist #%1")).arg(root.playlistLinkId)
                             elide: Text.ElideRight
                             color: DesignTokens.textPrimary
                             font.family: DesignTokens.fontFamily

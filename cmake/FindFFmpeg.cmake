@@ -16,6 +16,10 @@ endif()
 if(WIN32 AND NOT _ffmpeg_hints AND EXISTS "D:/Setup/ffmpeg-9.0.2-full_build-shared/include/libavcodec/avcodec.h")
     list(APPEND _ffmpeg_hints "D:/Setup/ffmpeg-9.0.2-full_build-shared")
 endif()
+set(_ffmpeg_default_hints "")
+if(APPLE AND NOT _ffmpeg_hints)
+    set(_ffmpeg_default_hints /opt/homebrew/opt/ffmpeg /opt/homebrew /usr/local/opt/ffmpeg /usr/local)
+endif()
 list(REMOVE_DUPLICATES _ffmpeg_hints)
 
 find_package(PkgConfig QUIET)
@@ -43,12 +47,12 @@ function(_virela_find_ffmpeg_component comp header libname)
     else()
         find_path(FFmpeg_${comp}_INCLUDE_DIR
             NAMES ${header}
-            HINTS ${PC_${comp}_INCLUDE_DIRS}
+            HINTS ${PC_${comp}_INCLUDE_DIRS} ${_ffmpeg_default_hints}
             PATH_SUFFIXES include
         )
         find_library(FFmpeg_${comp}_LIBRARY
             NAMES ${libname} lib${libname} lib${libname}.dll.a ${libname}.dll.a
-            HINTS ${PC_${comp}_LIBRARY_DIRS}
+            HINTS ${PC_${comp}_LIBRARY_DIRS} ${_ffmpeg_default_hints}
             PATH_SUFFIXES lib lib/x64 bin
         )
     endif()
@@ -116,7 +120,7 @@ if(_ffmpeg_bin_dir)
         NO_DEFAULT_PATH
     )
 else()
-    find_program(FFMPEG_EXECUTABLE NAMES ffmpeg)
+    find_program(FFMPEG_EXECUTABLE NAMES ffmpeg HINTS ${_ffmpeg_default_hints} PATH_SUFFIXES bin)
 endif()
 
 find_package_handle_standard_args(FFmpeg

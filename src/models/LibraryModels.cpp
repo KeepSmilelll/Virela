@@ -1,4 +1,5 @@
 #include "models/LibraryModels.h"
+#include "online/OnlineMusicService.h"
 #include "audio/FFmpegDecoder.h"
 #include "core/AppSettings.h"
 #include "core/PlaybackController.h"
@@ -83,7 +84,7 @@ QVariant TrackListModel::data(const QModelIndex& index, int role) const {
     case CodecRole:       return t.codec;
     case SourceRole:      return t.source;
     case RemoteIdRole:    return t.remoteId;
-    case CoverUrlRole:    return t.coverUrl;
+    case CoverUrlRole:    return OnlineMusicService::sizedCoverUrl(t.coverUrl, 120);
     case IsOnlineRole:    return t.isOnline();
     case TrackKeyRole:    return t.trackKey();
     default:              return {};
@@ -176,6 +177,15 @@ void TrackListModel::updateFavoriteForKey(const QString& trackKey, bool favorite
             tracks_[i].isFavorite = favorite;
             emit dataChanged(index(i), index(i), {IsFavoriteRole});
         }
+    }
+}
+
+void TrackListModel::updateCoverHashForKey(const QString& trackKey, const QString& coverHash) {
+    for (int row = 0; row < tracks_.size(); ++row) {
+        TrackInfo& track = tracks_[row];
+        if (track.trackKey() != trackKey || track.coverHash == coverHash) continue;
+        track.coverHash = coverHash;
+        emit dataChanged(index(row, 0), index(row, 0), {CoverHashRole});
     }
 }
 
@@ -1148,9 +1158,36 @@ bool LibraryController::ingestDownloadedTrack(const QString& audioFilePath,
     return true;
 }
 
-bool LibraryController::findUpgradedLocalTrack(const QString& remoteId, TrackInfo& out) const {
+QString LibraryController::onlineTrackCoverHash(const QString& source, const QString& remoteId) const {
+    TrackInfo track;
+    return db_ && db_->findOnlineTrack(source, remoteId, track) ? track.coverHash : QString();
+}
+
+void LibraryController::updateOnlineTrackCoverHash(const QString& source, const QString& remoteId, const QString& coverHash) {
+    if (!db_ || !db_->updateOnlineTrackCoverHash(source, remoteId, coverHash)) return;
+
+    auto updateCover = [this, &coverHash](const QString& trackKey) {
+        tracksModel_.updateCoverHashForKey(trackKey, coverHash);
+        detailTracksModel_.updateCoverHashForKey(trackKey, coverHash);
+        for (QVariant& recent : recentTracksSummary_) {
+            QVariantMap track = recent.toMap();
+            if (track.value(QStringLiteral("trackKey")).toString() != trackKey) continue;
+            track.insert(QStringLiteral("coverHash"), coverHash);
+            recent = std::move(track);
+        }
+    };
+    const QString provider = source.trimmed().isEmpty() ? QStringLiteral("netease") : source.trimmed();
+    updateCover(provider + QLatin1Char(':') + remoteId.trimmed());
+    TrackInfo local;
+    if (db_->findLocalTrackByRemoteId(remoteId, local, source) && local.coverHash == coverHash) {
+        updateCover(local.trackKey());
+    }
+    emit libraryUpdated();
+}
+
+bool LibraryController::findUpgradedLocalTrack(const QString& remoteId, TrackInfo& out, const QString& source) const {
     if (!db_ || !db_->isOpen() || remoteId.trimmed().isEmpty()) return false;
-    if (!db_->findLocalTrackByRemoteId(remoteId, out)) return false;
+    if (!db_->findLocalTrackByRemoteId(remoteId, out, source)) return false;
     return !out.filePath.isEmpty() && QFileInfo::exists(out.filePath);
 }
 

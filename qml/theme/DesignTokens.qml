@@ -13,9 +13,16 @@ QtObject {
 
     readonly property string fontFamily: {
         const families = Qt.fontFamilies()
-        if (families.includes("Noto Sans SC")) return "Noto Sans SC"
-        if (families.includes("Noto Sans CJK SC")) return "Noto Sans CJK SC"
-        return Qt.platform.os === "windows" ? "Microsoft YaHei UI" : "sans-serif"
+        const os = Qt.platform.os
+        const preferred = os === "osx"
+            ? ["PingFang SC", "Hiragino Sans GB", ".AppleSystemUIFont"]
+            : (os === "linux"
+                ? ["Noto Sans CJK SC", "Noto Sans SC", "Source Han Sans CN", "WenQuanYi Micro Hei"]
+                : ["Noto Sans SC", "Noto Sans CJK SC"])
+        for (const family of preferred) {
+            if (families.includes(family)) return family
+        }
+        return os === "windows" ? "Microsoft YaHei UI" : (os === "osx" ? Qt.application.font.family : "sans-serif")
     }
 
     // Base Window & Spatial Glass Layering

@@ -24,6 +24,7 @@ Window {
     property string unifiedSearchText: ""
     property var quickLocalResults: ({ totalTracks: 0, tracks: [], albums: [], artists: [] })
     property string detectedPlaylistId: ""
+    property string detectedPlaylistSource: ""
 
     // Continuous Spatial Stage state ("collapsed" | "rail" | "immersive")
     property string stageMode: "collapsed"
@@ -154,10 +155,12 @@ Window {
         if (q.length === 0) {
             win.quickLocalResults = ({ totalTracks: 0, tracks: [], albums: [], artists: [] })
             win.detectedPlaylistId = ""
+            win.detectedPlaylistSource = ""
             return
         }
         win.quickLocalResults = library.quickSearchLocal(q, 5, 3, 2)
         win.detectedPlaylistId = onlineMusic.detectPlaylistLinkId(q)
+        win.detectedPlaylistSource = win.detectedPlaylistId.length > 0 ? onlineMusic.detectPlaylistLinkSource(q) : ""
     }
 
     Timer {
@@ -244,11 +247,13 @@ Window {
             onlineMusic.search("", onlineMusic.searchType)
             win.quickLocalResults = ({ totalTracks: 0, tracks: [], albums: [], artists: [] })
             win.detectedPlaylistId = ""
+            win.detectedPlaylistSource = ""
             titleBar.clearSearchFocus()
             return
         }
-        const pid = onlineMusic.detectPlaylistLinkId(q)
-        if (pid.length > 0 && onlineMusic.backendConfigured) {
+        win.detectedPlaylistId = onlineMusic.detectPlaylistLinkId(q)
+        win.detectedPlaylistSource = win.detectedPlaylistId.length > 0 ? onlineMusic.detectPlaylistLinkSource(q) : ""
+        if (win.detectedPlaylistId.length > 0 && (onlineMusic.backendConfigured || win.detectedPlaylistSource === "tencent")) {
             win.openSection("online")
             onlineMusic.parseAndOpenPlaylist(q)
             titleBar.clearSearchFocus()
@@ -512,6 +517,74 @@ Window {
         }
     }
 
+    Loader {
+        anchors.fill: parent
+        z: 100
+        active: Qt.platform.os !== "windows" && win.visibility !== Window.Maximized
+                && win.visibility !== Window.FullScreen
+        sourceComponent: Item {
+            id: resizeFrame
+            readonly property int grip: 5
+
+            Repeater {
+                model: [
+                    { edge: Qt.LeftEdge, cursor: Qt.SizeHorCursor, x: 0, y: 1 },
+                    { edge: Qt.RightEdge, cursor: Qt.SizeHorCursor, x: 2, y: 1 },
+                    { edge: Qt.TopEdge, cursor: Qt.SizeVerCursor, x: 1, y: 0 },
+                    { edge: Qt.BottomEdge, cursor: Qt.SizeVerCursor, x: 1, y: 2 },
+                    { edge: Qt.TopEdge | Qt.LeftEdge, cursor: Qt.SizeFDiagCursor, x: 0, y: 0 },
+                    { edge: Qt.TopEdge | Qt.RightEdge, cursor: Qt.SizeBDiagCursor, x: 2, y: 0 },
+                    { edge: Qt.BottomEdge | Qt.LeftEdge, cursor: Qt.SizeBDiagCursor, x: 0, y: 2 },
+                    { edge: Qt.BottomEdge | Qt.RightEdge, cursor: Qt.SizeFDiagCursor, x: 2, y: 2 }
+                ]
+
+                delegate: MouseArea {
+                    required property var modelData
+                    x: [0, resizeFrame.grip, resizeFrame.width - resizeFrame.grip][modelData.x]
+                    y: [0, resizeFrame.grip, resizeFrame.height - resizeFrame.grip][modelData.y]
+                    width: modelData.x === 1 ? resizeFrame.width - resizeFrame.grip * 2 : resizeFrame.grip
+                    height: modelData.y === 1 ? resizeFrame.height - resizeFrame.grip * 2 : resizeFrame.grip
+                    hoverEnabled: true
+                    cursorShape: modelData.cursor
+
+                    property bool manualResize: false
+                    property point pressPosition
+                    property rect pressGeometry
+
+                    onPressed: (mouse) => {
+                        manualResize = !win.startSystemResize(modelData.edge)
+                        if (manualResize) {
+                            pressPosition = mapToGlobal(mouse.x, mouse.y)
+                            pressGeometry = Qt.rect(win.x, win.y, win.width, win.height)
+                        }
+                    }
+                    onPositionChanged: (mouse) => {
+                        if (!pressed || !manualResize) return
+                        const cursor = mapToGlobal(mouse.x, mouse.y)
+                        const dx = cursor.x - pressPosition.x
+                        const dy = cursor.y - pressPosition.y
+                        if (modelData.x !== 1) {
+                            const left = modelData.x === 0
+                            const newWidth = Math.max(win.minimumWidth, Math.min(win.maximumWidth,
+                                pressGeometry.width + (left ? -dx : dx)))
+                            win.width = Math.round(newWidth)
+                            if (left) win.x = Math.round(pressGeometry.x + pressGeometry.width - newWidth)
+                        }
+                        if (modelData.y !== 1) {
+                            const top = modelData.y === 0
+                            const newHeight = Math.max(win.minimumHeight, Math.min(win.maximumHeight,
+                                pressGeometry.height + (top ? -dy : dy)))
+                            win.height = Math.round(newHeight)
+                            if (top) win.y = Math.round(pressGeometry.y + pressGeometry.height - newHeight)
+                        }
+                    }
+                    onReleased: manualResize = false
+                    onCanceled: manualResize = false
+                }
+            }
+        }
+    }
+
     Component.onCompleted: syncTitleBarDragState()
 
     onClosing: (close) => {
@@ -519,7 +592,7 @@ Window {
             close.accepted = true
             return
         }
-        if (Qt.platform.os === "windows" && appSettings.closeToTray) {
+        if (platformBridge.traySupported && appSettings.closeToTray) {
             close.accepted = false
             win.hide()
             return
@@ -661,6 +734,7 @@ Window {
                 win.unifiedSearchText = ""
                 win.quickLocalResults = ({ totalTracks: 0, tracks: [], albums: [], artists: [] })
                 win.detectedPlaylistId = ""
+                win.detectedPlaylistSource = ""
                 if (win.activeSection === "local") {
                     library.searchQuery = ""
                 } else if (win.activeSection === "online") {
@@ -741,7 +815,7 @@ Window {
                         }
                         onPinnedPlaylistSelected: (src, remoteId, name, creator, coverUrl) => {
                             win.openSection("online")
-                            onlineMusic.openPlaylist(remoteId, name, creator, coverUrl)
+                            onlineMusic.openPlaylist(remoteId, name, creator, coverUrl, "", src)
                         }
                         onUnpinOnlinePlaylistRequested: (src, remoteId) => library.unpinOnlinePlaylist(src, remoteId)
                         onCreatePlaylistRequested: win.createPlaylistOpen = true
@@ -1229,6 +1303,7 @@ Window {
                         query: win.unifiedSearchText,
                         onlineConfigured: onlineMusic.backendConfigured,
                         playlistLinkId: win.detectedPlaylistId,
+                        playlistLinkSource: win.detectedPlaylistSource,
                         localResults: win.quickLocalResults,
                         anchorRect: titleBar.searchPillRectInWindow(),
                         bottomClearance: win.effectiveDockHeight + win.effectiveDockMarginBottom + 14
@@ -1240,6 +1315,7 @@ Window {
             Binding { target: searchPopoverLoader.item; property: "query"; value: win.unifiedSearchText; when: searchPopoverLoader.item !== null }
             Binding { target: searchPopoverLoader.item; property: "onlineConfigured"; value: onlineMusic.backendConfigured; when: searchPopoverLoader.item !== null }
             Binding { target: searchPopoverLoader.item; property: "playlistLinkId"; value: win.detectedPlaylistId; when: searchPopoverLoader.item !== null }
+            Binding { target: searchPopoverLoader.item; property: "playlistLinkSource"; value: win.detectedPlaylistSource; when: searchPopoverLoader.item !== null }
             Binding { target: searchPopoverLoader.item; property: "localResults"; value: win.quickLocalResults; when: searchPopoverLoader.item !== null }
             Binding { target: searchPopoverLoader.item; property: "anchorRect"; value: titleBar.searchPillRectInWindow(); when: searchPopoverLoader.item !== null }
             Binding { target: searchPopoverLoader.item; property: "bottomClearance"; value: win.effectiveDockHeight + win.effectiveDockMarginBottom + 14; when: searchPopoverLoader.item !== null }

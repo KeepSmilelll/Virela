@@ -33,6 +33,7 @@
 #include <QNetworkRequest>
 #include <QPointer>
 #include <QProcess>
+#include <QRandomGenerator>
 #include <QRegularExpression>
 #include <QSemaphore>
 #include <QTcpServer>
@@ -1467,16 +1468,21 @@ private slots:
             QSKIP("Node.js runtime unavailable in test environment");
         }
 
-        auto reservePort = []() -> quint16 {
-            QTcpServer s;
-            if (!s.listen(QHostAddress::LocalHost, 0)) return 0;
-            const quint16 p = s.serverPort();
-            s.close();
-            return p;
+        auto reservePort = [](QTcpServer& server) {
+            server.setProxy(QNetworkProxy::NoProxy);
+            // Keep fixture listeners outside the platforms' default ephemeral ranges.
+            for (int attempt = 0; attempt < 32; ++attempt) {
+                const auto port = static_cast<quint16>(QRandomGenerator::global()->bounded(20000, 32000));
+                if (server.listen(QHostAddress::LocalHost, port)) return true;
+            }
+            return false;
         };
-        const quint16 portA = reservePort();
-        const quint16 portB = reservePort();
-        QVERIFY(portA != 0 && portB != 0 && portA != portB);
+        QTcpServer neteaseReservation;
+        QTcpServer metingReservation;
+        QVERIFY(reservePort(neteaseReservation));
+        QVERIFY(reservePort(metingReservation));
+        const quint16 portA = neteaseReservation.serverPort();
+        const quint16 portB = metingReservation.serverPort();
 
         const QString ncmDir = dir.filePath(QStringLiteral("ncm_srv"));
         const QString metDir = dir.filePath(QStringLiteral("met_srv"));
@@ -1527,6 +1533,10 @@ private slots:
         settings.setOnlineMetingServiceDir(metDir);
         settings.setOnlineAutoStartLocalServices(true);
 
+        neteaseReservation.close();
+        metingReservation.close();
+        QVERIFY(!LocalBackendManager::isPortAccepting(QStringLiteral("127.0.0.1"), portA, 200));
+        QVERIFY(!LocalBackendManager::isPortAccepting(QStringLiteral("127.0.0.1"), portB, 200));
         LocalBackendManager mgr(&settings);
         mgr.startConfiguredServices();
 

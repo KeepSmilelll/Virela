@@ -4,6 +4,7 @@
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFileInfo>
+#include <QNetworkProxy>
 #include <QProcessEnvironment>
 #include <QStandardPaths>
 #include <QTcpSocket>
@@ -108,6 +109,7 @@ bool LocalBackendManager::isLoopbackHost(const QString& host) {
 bool LocalBackendManager::isPortAccepting(const QString& host, quint16 port, int timeoutMs) {
     if (port == 0) return false;
     QTcpSocket probe;
+    if (isLoopbackHost(host)) probe.setProxy(QNetworkProxy::NoProxy);
     probe.connectToHost(host.isEmpty() ? QStringLiteral("127.0.0.1") : host, port);
     if (!probe.waitForConnected(timeoutMs)) return false;
     // An unused loopback destination can become the probe's own ephemeral port.

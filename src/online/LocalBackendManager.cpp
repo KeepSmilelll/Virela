@@ -4,6 +4,7 @@
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFileInfo>
+#include <QHostAddress>
 #include <QNetworkProxy>
 #include <QProcessEnvironment>
 #include <QStandardPaths>
@@ -108,9 +109,19 @@ bool LocalBackendManager::isLoopbackHost(const QString& host) {
 
 bool LocalBackendManager::isPortAccepting(const QString& host, quint16 port, int timeoutMs) {
     if (port == 0) return false;
+    const QString address = host.isEmpty() ? QStringLiteral("127.0.0.1") : host;
+#ifdef Q_OS_MACOS
+    const QHostAddress loopback(address);
+    if (loopback.isLoopback()) {
+        // An exclusive bind proves the endpoint is free without opening a listener.
+        QTcpSocket reservation;
+        reservation.setProxy(QNetworkProxy::NoProxy);
+        if (reservation.bind(loopback, port, QAbstractSocket::DontShareAddress)) return false;
+    }
+#endif
     QTcpSocket probe;
     if (isLoopbackHost(host)) probe.setProxy(QNetworkProxy::NoProxy);
-    probe.connectToHost(host.isEmpty() ? QStringLiteral("127.0.0.1") : host, port);
+    probe.connectToHost(address, port);
     if (!probe.waitForConnected(timeoutMs)) return false;
     // An unused loopback destination can become the probe's own ephemeral port.
     const bool selfConnected = probe.localPort() == probe.peerPort()

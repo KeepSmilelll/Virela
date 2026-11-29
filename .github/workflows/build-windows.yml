@@ -41,8 +41,7 @@ jobs:
       - name: Configure, Build, Test & Package Virela.exe
         shell: pwsh
         run: |
-          $env:QT6_DIR = $env:Qt6_DIR
-          .\scripts\build_windows.ps1 -Qt6Dir $env:QT6_DIR -FFmpegRoot $env:FFMPEG_ROOT
+          .\scripts\build_windows.ps1 -Qt6Dir $env:QT_ROOT_DIR -FFmpegRoot $env:FFMPEG_ROOT
           Compress-Archive -Path dist\Virela\* -DestinationPath Virela-win64-msvc.zip -Force
 
       - name: Upload Virela-win64-msvc.zip Artifact

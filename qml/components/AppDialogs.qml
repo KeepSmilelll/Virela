@@ -16,6 +16,7 @@ Item {
         else if (name === "selectDownloadDir") selectDownloadDirDialog.open()
         else if (name === "selectNeteaseServiceDir") selectNeteaseServiceDirDialog.open()
         else if (name === "selectMetingServiceDir") selectMetingServiceDirDialog.open()
+        else if (name === "selectLxScript") selectLxScriptDialog.open()
         else if (name === "importM3u") importM3uDialog.open()
         else if (name === "exportM3u") exportM3uDialog.open()
     }
@@ -53,6 +54,14 @@ Item {
         id: selectMetingServiceDirDialog
         title: qsTr("Select Meting API Service Folder")
         onAccepted: root.onlineCtrl.setMetingServiceDirFromUrl(selectedFolder)
+    }
+
+    FileDialog {
+        id: selectLxScriptDialog
+        title: qsTr("Select LX Custom Source Script")
+        fileMode: FileDialog.OpenFile
+        nameFilters: [qsTr("JavaScript Files (*.js)")]
+        onAccepted: root.onlineCtrl.setLxScriptPathFromUrl(selectedFile)
     }
 
     FileDialog {

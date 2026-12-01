@@ -6,6 +6,7 @@
 #include <QAbstractListModel>
 #include <QHash>
 #include <QObject>
+#include <QPointer>
 #include <QSet>
 #include <QStringList>
 #include <QThreadPool>
@@ -79,7 +80,8 @@ public:
         CoverUrlRole,
         YearRole,
         TrackCountRole,
-        FallbackCoverUrlRole
+        FallbackCoverUrlRole,
+        SourceRole
     };
 
     explicit OnlineAlbumListModel(QObject* parent = nullptr) : QAbstractListModel(parent) {}
@@ -110,7 +112,8 @@ public:
         AlbumCountRole,
         TrackCountRole,
         BriefDescRole,
-        FallbackCoverUrlRole
+        FallbackCoverUrlRole,
+        SourceRole
     };
 
     explicit OnlineArtistListModel(QObject* parent = nullptr) : QAbstractListModel(parent) {}
@@ -141,7 +144,8 @@ public:
         CoverUrlRole,
         TrackCountRole,
         PlayCountRole,
-        DescriptionRole
+        DescriptionRole,
+        SourceRole
     };
 
     explicit OnlinePlaylistListModel(QObject* parent = nullptr) : QAbstractListModel(parent) {}
@@ -173,6 +177,7 @@ class OnlineMusicController : public QObject {
 
     Q_PROPERTY(QString searchQuery READ searchQuery WRITE setSearchQuery NOTIFY searchStateChanged)
     Q_PROPERTY(QString searchType READ searchType WRITE setSearchType NOTIFY searchStateChanged)
+    Q_PROPERTY(QString searchSource READ searchSource WRITE setSearchSource NOTIFY searchStateChanged)
     Q_PROPERTY(bool busy READ isBusy NOTIFY busyChanged)
     Q_PROPERTY(QString errorMessage READ errorMessage NOTIFY errorChanged)
     Q_PROPERTY(bool backendConfigured READ isBackendConfigured NOTIFY backendConfigChanged)
@@ -199,6 +204,12 @@ class OnlineMusicController : public QObject {
     Q_PROPERTY(bool neteaseTestOk READ neteaseTestOk NOTIFY connectionTestChanged)
     Q_PROPERTY(QString metingTestStatus READ metingTestStatus NOTIFY connectionTestChanged)
     Q_PROPERTY(bool metingTestOk READ metingTestOk NOTIFY connectionTestChanged)
+    Q_PROPERTY(QString lxTestStatus READ lxTestStatus NOTIFY connectionTestChanged)
+    Q_PROPERTY(bool lxTestOk READ lxTestOk NOTIFY connectionTestChanged)
+    Q_PROPERTY(bool lxScriptRunning READ lxScriptRunning NOTIFY lxSourceChanged)
+    Q_PROPERTY(QString lxScriptName READ lxScriptName NOTIFY lxSourceChanged)
+    Q_PROPERTY(QString lxScriptStatus READ lxScriptStatus NOTIFY lxSourceChanged)
+    Q_PROPERTY(QString lxSupportedSources READ lxSupportedSources NOTIFY lxSourceChanged)
 
     Q_PROPERTY(QString cacheUsageText READ cacheUsageText NOTIFY cacheStatsChanged)
     Q_PROPERTY(int activeDownloadCount READ activeDownloadCount NOTIFY downloadsChanged)
@@ -231,6 +242,8 @@ public:
     void setSearchQuery(const QString& q);
     QString searchType() const { return searchType_; }
     void setSearchType(const QString& t);
+    QString searchSource() const { return searchSource_; }
+    void setSearchSource(const QString& source);
     bool isBusy() const { return busy_; }
     QString errorMessage() const { return errorMessage_; }
     bool isBackendConfigured() const;
@@ -257,6 +270,12 @@ public:
     bool neteaseTestOk() const { return neteaseTestOk_; }
     QString metingTestStatus() const { return metingTestStatus_; }
     bool metingTestOk() const { return metingTestOk_; }
+    QString lxTestStatus() const { return lxTestStatus_; }
+    bool lxTestOk() const { return lxTestOk_; }
+    bool lxScriptRunning() const;
+    QString lxScriptName() const;
+    QString lxScriptStatus() const;
+    QString lxSupportedSources() const;
 
     QString cacheUsageText() const { return cacheUsageText_; }
     int activeDownloadCount() const { return activeDownloadCount_; }
@@ -264,6 +283,7 @@ public:
     QVariantList downloadTasks() const;
 
     void setLocalBackendManager(LocalBackendManager* manager);
+    void setLxSourceBridge(LxSourceBridge* bridge);
     bool neteaseServiceRunning() const;
     bool metingServiceRunning() const;
     QString localServicesStatus() const;
@@ -273,7 +293,7 @@ public:
     Q_INVOKABLE void refreshDiscover();
 
     // Search & Playlist URL/ID parsing
-    Q_INVOKABLE void search(const QString& query, const QString& type = {});
+    Q_INVOKABLE void search(const QString& query, const QString& type = {}, const QString& source = {});
     Q_INVOKABLE void parseAndOpenPlaylist(const QString& playlistIdOrUrl);
     Q_INVOKABLE QString detectPlaylistLinkSource(const QString& input) const;
     Q_INVOKABLE QString detectPlaylistLinkId(const QString& input) const;
@@ -283,11 +303,13 @@ public:
                                const QString& title = {},
                                const QString& artist = {},
                                const QString& coverUrl = {},
-                               const QString& fallbackCoverUrl = {});
+                               const QString& fallbackCoverUrl = {},
+                               const QString& source = QStringLiteral("netease"));
     Q_INVOKABLE void openArtist(const QString& artistId,
                                 const QString& name = {},
                                 const QString& coverUrl = {},
-                                const QString& fallbackCoverUrl = {});
+                                const QString& fallbackCoverUrl = {},
+                                const QString& source = QStringLiteral("netease"));
     Q_INVOKABLE void openPlaylist(const QString& playlistId,
                                   const QString& title = {},
                                   const QString& creator = {},
@@ -324,6 +346,9 @@ public:
 
     // Settings diagnostics & cache maintenance
     Q_INVOKABLE void testConnections();
+    Q_INVOKABLE void setLxScriptPathFromUrl(const QUrl& url);
+    Q_INVOKABLE void clearLxScript();
+    Q_INVOKABLE void reloadLxScript();
     Q_INVOKABLE void refreshCacheStats();
     Q_INVOKABLE void clearStreamCache();
     Q_INVOKABLE void setDownloadDirFromUrl(const QUrl& folderUrl);
@@ -343,6 +368,7 @@ signals:
     void backendConfigChanged();
     void detailChanged();
     void connectionTestChanged();
+    void lxSourceChanged();
     void cacheStatsChanged();
     void downloadsChanged();
     void localServicesChanged();
@@ -382,6 +408,7 @@ private:
     LyricsController* lyrics_ = nullptr;
     CoverArtProvider* covers_ = nullptr;
     LocalBackendManager* localBackends_ = nullptr;
+    QPointer<LxSourceBridge> lxBridge_;
 
     OnlineTrackListModel songsModel_;
     OnlineAlbumListModel albumsModel_;
@@ -393,6 +420,7 @@ private:
 
     QString searchQuery_;
     QString searchType_ = QStringLiteral("songs");
+    QString searchSource_ = QStringLiteral("all");
     bool busy_ = false;
     QString errorMessage_;
     quint64 searchSeq_ = 0;
@@ -426,6 +454,8 @@ private:
     bool neteaseTestOk_ = false;
     QString metingTestStatus_;
     bool metingTestOk_ = false;
+    QString lxTestStatus_;
+    bool lxTestOk_ = false;
     QString cacheUsageText_;
 
     QString activeTrackKey_;

@@ -10,6 +10,7 @@
 #include "lyrics/LyricsController.h"
 #include "models/LibraryModels.h"
 #include "online/LocalBackendManager.h"
+#include "online/LxSourceBridge.h"
 #include "online/OnlineMusicController.h"
 #include "online/OnlineMusicService.h"
 #include "online/StreamCacheManager.h"
@@ -189,7 +190,7 @@ int main(int argc, char* argv[]) {
     // Strict 4 MB QPixmapCache ceiling (down from Qt's 10 MB default) to cap startup RSS
     QPixmapCache::setCacheLimit(4096);
     app.setApplicationName(QStringLiteral("Virela"));
-    app.setApplicationVersion(QStringLiteral("1.0.3"));
+    app.setApplicationVersion(QStringLiteral("1.0.4"));
     app.setOrganizationName(QStringLiteral("Virela"));
     const QPixmap icon(QStringLiteral(":/resources/virela.png"));
     app.setWindowIcon(icon.isNull() ? QIcon(QStringLiteral(":/resources/virela.ico")) : QIcon(icon));
@@ -274,7 +275,9 @@ int main(int argc, char* argv[]) {
     virela::StreamCacheManager streamCache(
         profile.filePath(QStringLiteral("cache/streams")),
         static_cast<qint64>(settings.onlineCacheMaxMb()) * 1024LL * 1024LL);
+    virela::LxSourceBridge lxSourceBridge(&settings, QDir(dataDir).filePath(QStringLiteral("cache")));
     virela::OnlineMusicService onlineService(&settings, &streamCache);
+    onlineService.setLxSourceBridge(&lxSourceBridge);
     QObject::connect(&settings, &virela::AppSettings::onlineSettingsChanged, &streamCache, [&]() {
         streamCache.setMaxCacheBytes(static_cast<qint64>(settings.onlineCacheMaxMb()) * 1024LL * 1024LL);
     });
@@ -343,11 +346,15 @@ int main(int argc, char* argv[]) {
         &onlineService, &streamCache, &settings,
         &playerController, &libraryController, &lyricsController, coverProvider);
     onlineController.setLocalBackendManager(&localBackends);
+    onlineController.setLxSourceBridge(&lxSourceBridge);
 
     if (!parser.isSet(smokeOpt)) {
+        lxSourceBridge.setLifecycleActive(true);
+        lxSourceBridge.startIfConfigured();
         localBackends.setLifecycleActive(true);
         localBackends.startConfiguredServices();
     }
+    QObject::connect(&app, &QCoreApplication::aboutToQuit, &lxSourceBridge, &virela::LxSourceBridge::stop);
     QObject::connect(&app, &QCoreApplication::aboutToQuit, &localBackends, [&localBackends]() {
         localBackends.stopAllServices();
     });

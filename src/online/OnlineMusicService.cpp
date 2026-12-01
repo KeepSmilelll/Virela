@@ -4,6 +4,7 @@
 
 #include <QDateTime>
 #include <QElapsedTimer>
+#include <QHash>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -12,12 +13,17 @@
 #include <QNetworkRequest>
 #include <QRandomGenerator>
 #include <QRegularExpression>
+#include <QSet>
 #include <QTimer>
 #include <QUrlQuery>
 #include <algorithm>
 #include <memory>
+#include <type_traits>
+#include <utility>
 
 namespace virela {
+
+using namespace Qt::StringLiterals;
 
 namespace {
 
@@ -63,6 +69,39 @@ int streamQualityTier(const ResolvedStreamInfo& info) {
     if ((lossy && (info.bitrateKbps >= 256 || info.qualityResolved == QStringLiteral("exhigh")))
         || (info.codecHint.isEmpty() && info.bitrateKbps == 0)) return 2;
     return 1;
+}
+
+void pickBetterStream(ResolvedStreamInfo& best, ResolvedStreamInfo candidate) {
+    if (!candidate.ok) {
+        if (!best.ok && best.error.isEmpty()) best = std::move(candidate);
+        return;
+    }
+    if (!best.ok || (best.isTrial && !candidate.isTrial)
+        || (best.isTrial == candidate.isTrial && streamQualityTier(candidate) > streamQualityTier(best))) {
+        best = std::move(candidate);
+    }
+}
+
+QString lxAppQuality(const QString& quality) {
+    if (quality == QStringLiteral("flac24bit") || isHiResQuality(quality)) return QStringLiteral("hires");
+    if (quality == QStringLiteral("flac") || isLosslessQuality(quality)) return QStringLiteral("lossless");
+    if (quality == QStringLiteral("320k") || quality == QStringLiteral("exhigh")
+        || quality == QStringLiteral("higher")) return QStringLiteral("exhigh");
+    if (quality == QStringLiteral("128k") || quality == QStringLiteral("standard")) return QStringLiteral("standard");
+    return {};
+}
+
+QList<std::pair<QByteArray, QByteArray>> lxHttpHeaders(const QString& requestKey) {
+    QList<std::pair<QByteArray, QByteArray>> headers{{"User-Agent", "lx-music-request/2.0.0"}};
+    if (!requestKey.isEmpty()) headers.append({"X-Request-Key", requestKey.toUtf8()});
+    return headers;
+}
+
+QString lxBasePath(const QUrl& url) {
+    QString path = url.path(QUrl::FullyEncoded);
+    while (path.endsWith(QLatin1Char('/'))) path.chop(1);
+    if (path.endsWith(QStringLiteral("/url"))) path.chop(4);
+    return path;
 }
 
 QString resolvedQualityLevel(const QString& rawLevel, const QString& codec, int brBps) {
@@ -207,6 +246,336 @@ QString jsonId(const QJsonValue& value) {
     return number > 0 ? QString::number(number) : value.toString().trimmed();
 }
 
+QJsonObject parseQqJsonObject(const QByteArray& bytes) {
+    QJsonParseError error;
+    const auto doc = QJsonDocument::fromJson(bytes, &error);
+    if (error.error == QJsonParseError::NoError && doc.isObject()) return doc.object();
+    return QJsonDocument::fromJson(QString::fromUtf8(bytes).toUtf8()).object();
+}
+
+QString decodeHtmlEntities(QString text) {
+    text.replace(u"&quot;"_s, u"\""_s);
+    text.replace(u"&apos;"_s, u"'"_s);
+    text.replace(u"&#39;"_s, u"'"_s);
+    text.replace(u"&#46;"_s, u"."_s);
+    text.replace(u"&nbsp;"_s, u" "_s);
+    text.replace(u"&lt;"_s, u"<"_s);
+    text.replace(u"&gt;"_s, u">"_s);
+    return text.replace(u"&amp;"_s, u"&"_s);
+}
+
+QString upgradeQqImageUrl(QString url) {
+    url = url.trimmed();
+    if (url.startsWith(u"http://"_s, Qt::CaseInsensitive)) {
+        url.replace(0, 7, u"https://"_s);
+    }
+    return url;
+}
+
+QString qqCatalogCover(const QString& prefix, const QString& mid) {
+    return mid.isEmpty() ? QString() : u"https://y.gtimg.cn/music/photo_new/"_s + prefix + mid + u".jpg"_s;
+}
+
+QString qqAlbumCover(const QString& mid) { return qqCatalogCover(u"T002R300x300M000"_s, mid); }
+QString qqArtistCover(const QString& mid) { return qqCatalogCover(u"T001R300x300M000"_s, mid); }
+
+QString qqText(const QJsonObject& obj, const QString& key, const QString& fallback = {}) {
+    QString value = obj.value(key).toString().trimmed();
+    if (value.isEmpty() && !fallback.isEmpty()) value = obj.value(fallback).toString().trimmed();
+    if (value.contains(u'<')) {
+        static const QRegularExpression highlights(u"<span[^>]*>|</span>|</?em>"_s,
+                                                   QRegularExpression::CaseInsensitiveOption);
+        value.remove(highlights);
+    }
+    return decodeHtmlEntities(std::move(value));
+}
+
+QString qqSingerNames(const QJsonArray& singers, QString* firstSingerId = nullptr) {
+    QStringList names;
+    for (const QJsonValue& value : singers) {
+        const auto singer = value.toObject();
+        const QString name = qqText(singer, u"name"_s, u"singerName"_s);
+        if (!name.isEmpty()) names.append(name);
+    }
+    if (firstSingerId && !singers.isEmpty()) {
+        const auto first = singers.first().toObject();
+        *firstSingerId = jsonId(first.value(u"mid"_s));
+        if (firstSingerId->isEmpty()) *firstSingerId = jsonId(first.value(u"singerMid"_s));
+        if (firstSingerId->isEmpty()) *firstSingerId = jsonId(first.value(u"id"_s));
+    }
+    return names.join(u" / "_s);
+}
+
+TrackInfo qqMusicuSongToTrack(const QJsonObject& song) {
+    TrackInfo track;
+    track.source = u"tencent"_s;
+    track.remoteId = jsonId(song.value(u"mid"_s));
+    if (track.remoteId.isEmpty()) track.remoteId = jsonId(song.value(u"songmid"_s));
+    if (track.remoteId.isEmpty()) track.remoteId = jsonId(song.value(u"id"_s));
+    track.title = qqText(song, u"name"_s, u"title"_s);
+    if (track.title.isEmpty()) track.title = qqText(song, u"songname"_s);
+    track.artist = qqSingerNames(song.value(u"singer"_s).toArray(), &track.remoteArtistId);
+    track.albumArtist = track.artist;
+    const auto album = song.value(u"album"_s).toObject();
+    track.album = qqText(album, u"name"_s, u"title"_s);
+    if (track.album.isEmpty()) track.album = qqText(song, u"albumname"_s);
+    track.remoteAlbumId = jsonId(album.value(u"mid"_s));
+    if (track.remoteAlbumId.isEmpty()) track.remoteAlbumId = jsonId(song.value(u"albummid"_s));
+    track.coverUrl = qqAlbumCover(track.remoteAlbumId);
+    track.durationMs = std::max(0, song.value(u"interval"_s).toInt()) * 1000LL;
+    const auto file = song.value(u"file"_s).toObject();
+    if (file.value(u"size_hires"_s).toInteger() > 0 || file.value(u"hires_bitdepth"_s).toInt() > 16) {
+        track.formatBadge = u"Hi-Res"_s;
+    } else if (file.value(u"size_flac"_s).toInteger() > 0 || song.value(u"sizeflac"_s).toInteger() > 0) {
+        track.formatBadge = u"Lossless"_s;
+    } else if (file.value(u"size_320mp3"_s).toInteger() > 0 || song.value(u"size320"_s).toInteger() > 0) {
+        track.formatBadge = u"HQ 320k"_s;
+    } else {
+        track.formatBadge = u"Online"_s;
+    }
+    return track;
+}
+
+QJsonObject qqRpcData(const QJsonObject& root, const QString& key) {
+    const auto rpc = root.value(key).toObject();
+    if (root.value(u"code"_s).toInt() != 0 || rpc.value(u"code"_s).toInt() != 0) return {};
+    return rpc.value(u"data"_s).toObject();
+}
+
+QJsonValue qqSearchData(const QJsonObject& root) {
+    return root.value(u"code"_s).toInt(-1) == 0 ? root.value(u"data"_s) : QJsonValue();
+}
+
+QJsonValue qqSearchList(const QJsonObject& data, const QString& category) {
+    return data.value(category).toObject().value(u"list"_s);
+}
+
+QJsonValue qqMusicuSearchRows(const QJsonObject& root, const QString& category) {
+    const auto req = root.value(u"req"_s).toObject();
+    if (root.value(u"code"_s).toInt(-1) != 0) return {};
+    return qqSearchList(qqSearchData(req).toObject().value(u"body"_s).toObject(), category);
+}
+
+QString qqSearchError(bool success) {
+    return success ? QString() : OnlineMusicService::tr("QQ Music search failed.");
+}
+
+QJsonArray qqSearchRows(const QByteArray& bytes, const QString& category, QString* errorOut) {
+    const auto root = parseQqJsonObject(bytes);
+    const auto data = qqSearchData(root).toObject();
+    auto rows = category == u"songlist"_s ? data.value(u"list"_s) : qqSearchList(data, category);
+    if (!rows.isArray()) rows = qqMusicuSearchRows(root, category);
+    if (errorOut) *errorOut = qqSearchError(rows.isArray());
+    return rows.toArray();
+}
+
+QJsonValue qqSmartboxArtistRows(const QJsonObject& root) {
+    return qqSearchData(root).toObject().value(u"singer"_s).toObject().value(u"itemlist"_s);
+}
+
+OnlineArtistItem qqSearchArtist(QString id, QString name, QString portrait = {}) {
+    OnlineArtistItem artist;
+    artist.id = std::move(id);
+    artist.name = std::move(name);
+    artist.source = u"tencent"_s;
+    const auto cover = qqArtistCover(artist.id);
+    artist.coverUrl = upgradeQqImageUrl(std::move(portrait));
+    artist.coverUrl.replace(u"T001R150x150M000"_s, u"T001R300x300M000"_s);
+    if (artist.coverUrl.isEmpty()) artist.coverUrl = cover;
+    if (artist.coverUrl != cover) artist.fallbackCoverUrl = cover;
+    return artist;
+}
+
+QVector<OnlineArtistItem> qqSmartboxArtists(const QJsonArray& rows) {
+    QVector<OnlineArtistItem> artists;
+    QSet<QString> ids;
+    for (const auto& row : rows) {
+        const auto singer = row.toObject();
+        const auto id = jsonId(singer.value(u"mid"_s));
+        if (id.isEmpty() || ids.contains(id)) continue;
+        ids.insert(id);
+        artists.push_back(qqSearchArtist(id, qqText(singer, u"name"_s), singer.value(u"pic"_s).toString()));
+    }
+    return artists;
+}
+
+void mergeQqSongSearchArtists(QVector<OnlineArtistItem>& artists, const QJsonObject& data) {
+    const auto zhida = data.value(u"zhida"_s).toObject();
+    const auto directId = jsonId(zhida.value(u"singermid"_s));
+    if (zhida.value(u"type"_s).toInt() == 2 && !directId.isEmpty()) {
+        auto match = std::find_if(artists.begin(), artists.end(), [&directId](const OnlineArtistItem& artist) {
+            return artist.id == directId;
+        });
+        if (match == artists.end()) {
+            artists.prepend(qqSearchArtist(directId, qqText(zhida, u"singername"_s)));
+            match = artists.begin();
+        }
+        match->albumCount = zhida.value(u"albumnum"_s).toInt();
+        match->trackCount = zhida.value(u"songnum"_s).toInt();
+    }
+
+    QSet<QString> ids;
+    for (const auto& artist : std::as_const(artists)) ids.insert(artist.id);
+    for (const auto& row : qqSearchList(data, u"song"_s).toArray()) {
+        const auto singers = row.toObject().value(u"singer"_s).toArray();
+        for (const auto& value : singers) {
+            const auto singer = value.toObject();
+            const auto id = jsonId(singer.value(u"mid"_s));
+            if (id.isEmpty() || ids.contains(id)) continue;
+            ids.insert(id);
+            artists.push_back(qqSearchArtist(id, qqText(singer, u"name"_s)));
+        }
+    }
+}
+
+QVector<TrackInfo> qqMusicuTracks(const QJsonArray& rows) {
+    QVector<TrackInfo> tracks;
+    tracks.reserve(rows.size());
+    for (const QJsonValue& value : rows) {
+        auto song = value.toObject();
+        if (song.value(u"songInfo"_s).isObject()) song = song.value(u"songInfo"_s).toObject();
+        auto track = qqMusicuSongToTrack(song);
+        if (!track.remoteId.isEmpty()) tracks.push_back(std::move(track));
+    }
+    return tracks;
+}
+
+QJsonObject qqRpc(const QString& module, const QString& method, const QJsonObject& params) {
+    return {{u"module"_s, module}, {u"method"_s, method}, {u"param"_s, params}};
+}
+
+template<typename Detail>
+auto qqDetailCallback(Detail (*parse)(const QByteArray&), std::function<void(Detail)> callback) {
+    return [parse, callback = std::move(callback)](bool ok, const QByteArray& body, QString error) {
+        if (!callback) return;
+        auto detail = ok ? parse(body) : Detail{};
+        if (!ok) {
+            detail.info.source = u"tencent"_s;
+            detail.error = std::move(error);
+        }
+        callback(std::move(detail));
+    };
+}
+
+const QList<std::pair<QByteArray, QByteArray>> kQqHeaders{{"Referer", "https://y.qq.com/"}};
+const QList<std::pair<QByteArray, QByteArray>> kQqPlaylistSearchHeaders{
+    {"Referer", "https://y.qq.com/portal/search.html"}
+};
+const QString kQqSearchCpPath = u"/soso/fcgi-bin/search_for_qq_cp"_s;
+
+QVector<std::pair<QString, QString>> qqSearchCpParams(const QString& query, int count, qint64 page,
+                                                     const QString& type) {
+    const auto size = QString::number(count);
+    return {
+        {u"g_tk"_s, u"5381"_s}, {u"uin"_s, u"0"_s}, {u"format"_s, u"json"_s},
+        {u"inCharset"_s, u"utf-8"_s}, {u"outCharset"_s, u"utf-8"_s}, {u"notice"_s, u"0"_s},
+        {u"platform"_s, u"h5"_s}, {u"needNewCode"_s, u"1"_s}, {u"w"_s, query},
+        {u"zhidaqu"_s, u"1"_s}, {u"catZhida"_s, u"1"_s}, {u"t"_s, type},
+        {u"flag"_s, u"1"_s}, {u"ie"_s, u"utf-8"_s}, {u"sem"_s, u"1"_s}, {u"aggr"_s, u"0"_s},
+        {u"perpage"_s, size}, {u"n"_s, size}, {u"p"_s, QString::number(page)}, {u"remoteplace"_s, u"txt.mqq.all"_s}
+    };
+}
+
+QVector<std::pair<QString, QString>> qqPlaylistSearchParams(const QString& query, int count, qint64 page) {
+    const auto searchId = QRandomGenerator::global()->generate64() % 90000000000000000ULL + 10000000000000000ULL;
+    return {
+        {u"remoteplace"_s, u"txt.yqq.playlist"_s}, {u"searchid"_s, QString::number(searchId)}, {u"flag_qc"_s, u"0"_s},
+        {u"page_no"_s, QString::number(page - 1)}, {u"num_per_page"_s, QString::number(count)}, {u"query"_s, query},
+        {u"format"_s, u"json"_s}, {u"inCharset"_s, u"utf8"_s}, {u"outCharset"_s, u"utf-8"_s}
+    };
+}
+
+QNetworkRequest onlineRequest(const QUrl& url, const QList<std::pair<QByteArray, QByteArray>>& headers) {
+    QNetworkRequest request(url);
+    request.setAttribute(QNetworkRequest::Http2AllowedAttribute, false);
+    request.setHeader(QNetworkRequest::UserAgentHeader, u"Virela/2.0"_s);
+    for (const auto& [name, value] : headers) request.setRawHeader(name, value);
+    return request;
+}
+
+std::shared_ptr<bool> abortOnTimeout(QNetworkReply* reply, int timeoutMs) {
+    auto timedOut = std::make_shared<bool>(false);
+    auto* timer = new QTimer(reply);
+    timer->setSingleShot(true);
+    QObject::connect(timer, &QTimer::timeout, reply, [reply, timedOut]() {
+        *timedOut = true;
+        reply->abort();
+    });
+    QObject::connect(reply, &QNetworkReply::finished, timer, &QTimer::stop);
+    timer->start(std::max(500, timeoutMs));
+    return timedOut;
+}
+
+template<typename Item, typename Id, typename Score>
+QVector<Item> mergeSearchResults(QVector<Item> qq, QVector<Item> netease, int limit, Id id, Score score) {
+    struct RankedItem {
+        Item item;
+        qint64 score;
+        qsizetype sourceRank;
+    };
+    QSet<QPair<QString, QString>> seen;
+    QVector<RankedItem> ranked;
+    ranked.reserve(qq.size() + netease.size());
+    const auto append = [&](QVector<Item>& items) {
+        QHash<qint64, qsizetype> ranksByScore;
+        for (auto& item : items) {
+            const auto key = qMakePair(item.source, id(item));
+            if (seen.contains(key)) continue;
+            seen.insert(key);
+            const qint64 relevance = score(item);
+            ranked.push_back({std::move(item), relevance, ranksByScore[relevance]++});
+        }
+    };
+    // Equal scores alternate sources while preserving each backend's order.
+    append(qq);
+    append(netease);
+    std::stable_sort(ranked.begin(), ranked.end(), [](const RankedItem& a, const RankedItem& b) {
+        return a.score == b.score ? a.sourceRank < b.sourceRank : a.score > b.score;
+    });
+    QVector<Item> results;
+    const qsizetype count = std::min<qsizetype>(ranked.size(), std::max(0, limit));
+    results.reserve(count);
+    for (qsizetype i = 0; i < count; ++i) results.push_back(std::move(ranked[i].item));
+    return results;
+}
+
+QVector<TrackInfo> mergeAggregateTracks(QVector<TrackInfo> qq, QVector<TrackInfo> netease,
+                                        const QString& query, int limit) {
+    static const QList<QRegularExpression> markers{
+        QRegularExpression(u"翻唱"_s), QRegularExpression(u"\\bcover\\b"_s), QRegularExpression(u"伴奏"_s),
+        QRegularExpression(u"\\bdj\\b"_s), QRegularExpression(u"\\bremix\\b"_s), QRegularExpression(u"\\blive\\b"_s)
+    };
+    const QString q = query.simplified().toLower();
+    const QStringList tokens = q.split(QLatin1Char(' '), Qt::SkipEmptyParts);
+    const qint64 tierWeight = tokens.size() + markers.size() + 1;
+    return mergeSearchResults(std::move(qq), std::move(netease), limit,
+        [](const TrackInfo& track) { return track.remoteId; },
+        [&](const TrackInfo& track) {
+            const QString title = track.title.simplified().toLower();
+            const QString artist = track.artist.simplified().toLower();
+            const QString combined = title + QLatin1Char(' ') + artist;
+            qint64 score = 0;
+            if (q == combined || q == artist + QLatin1Char(' ') + title) score = 3 * tierWeight;
+            else if (q == title) score = 2 * tierWeight;
+            else if (q == artist) score = tierWeight;
+            for (const auto& token : tokens) {
+                if (combined.contains(token)) ++score;
+            }
+            for (const auto& marker : markers) {
+                if (marker.match(title).hasMatch() && !marker.match(q).hasMatch()) --score;
+            }
+            return score;
+        });
+}
+
+template<typename Item>
+QVector<Item> mergeAggregateCatalog(QVector<Item> qq, QVector<Item> netease, const QString& query, int limit) {
+    const QString q = query.simplified().toLower();
+    return mergeSearchResults(std::move(qq), std::move(netease), limit,
+        [](const Item& item) { return item.id; },
+        [&](const Item& item) { return item.name.simplified().toLower() == q ? 1 : 0; });
+}
+
 QString extractIdFromMetingUrl(const QString& urlStr) {
     if (urlStr.isEmpty()) return {};
     const QUrl url(urlStr);
@@ -278,6 +647,9 @@ void OnlineMusicService::syncConfigSnapshot() {
     std::lock_guard<std::mutex> lock(cfgMutex_);
     cfg_.neteaseUrl = normalizeBaseUrl(settings_->onlineNeteaseApiUrl());
     cfg_.metingUrl = settings_->onlineMetingApiUrl().trimmed();
+    cfg_.lxApiUrl = settings_->onlineLxApiUrl();
+    cfg_.lxApiKey = settings_->onlineLxApiKey();
+    cfg_.lxScriptPath = settings_->onlineLxScriptPath();
     cfg_.priority = settings_->onlineDirectUrlPriority();
     cfg_.autoFallback = true;
     cfg_.unblockTrialFallback = true;
@@ -288,6 +660,21 @@ void OnlineMusicService::syncConfigSnapshot() {
 OnlineMusicService::ConfigSnapshot OnlineMusicService::configSnapshot() const {
     std::lock_guard<std::mutex> lock(cfgMutex_);
     return cfg_;
+}
+
+void OnlineMusicService::setLxSourceBridge(LxSourceBridge* bridge) {
+    disconnect(lxStatusConnection_);
+    disconnect(lxDestroyedConnection_);
+    const auto update = [this, bridge] {
+        std::lock_guard<std::mutex> lock(cfgMutex_);
+        cfg_.lxEndpoint = bridge ? bridge->endpointSnapshot() : LxSourceBridge::EndpointSnapshot{};
+        cfg_.lxScriptStatus = bridge ? bridge->statusText() : QString();
+    };
+    if (bridge) {
+        lxStatusConnection_ = connect(bridge, &LxSourceBridge::statusChanged, this, update);
+        lxDestroyedConnection_ = connect(bridge, &QObject::destroyed, this, [this] { setLxSourceBridge(nullptr); });
+    }
+    update();
 }
 
 QString OnlineMusicService::currentQuality() const {
@@ -415,6 +802,111 @@ QString OnlineMusicService::formatBadgeForQuality(const QString& qualityOrLevel,
     }
     if (!c.isEmpty()) return c;
     return QStringLiteral("Online");
+}
+
+QString OnlineMusicService::mapSourceToLxCode(const QString& source) {
+    static const QHash<QString, QString> codes{
+        {QStringLiteral("netease"), QStringLiteral("wy")}, {QStringLiteral("wy"), QStringLiteral("wy")},
+        {QStringLiteral("tencent"), QStringLiteral("tx")}, {QStringLiteral("qq"), QStringLiteral("tx")},
+        {QStringLiteral("tx"), QStringLiteral("tx")}, {QStringLiteral("kuwo"), QStringLiteral("kw")},
+        {QStringLiteral("kw"), QStringLiteral("kw")}, {QStringLiteral("kugou"), QStringLiteral("kg")},
+        {QStringLiteral("kg"), QStringLiteral("kg")}, {QStringLiteral("migu"), QStringLiteral("mg")},
+        {QStringLiteral("mg"), QStringLiteral("mg")},
+    };
+    return codes.value(source.trimmed().toLower());
+}
+
+QStringList OnlineMusicService::lxQualityFallbackChain(const QString& quality, const QStringList& supportedQualities) {
+    QStringList chain{QStringLiteral("128k")};
+    const QString level = lxAppQuality(quality.trimmed().toLower());
+    if (!level.isEmpty() && level != QStringLiteral("standard")) chain.prepend(QStringLiteral("320k"));
+    if (isLosslessQuality(level)) chain.prepend(QStringLiteral("flac"));
+    if (isHiResQuality(level)) chain.prepend(QStringLiteral("flac24bit"));
+    if (supportedQualities.isEmpty()) return chain;
+    QStringList filtered = chain;
+    filtered.removeIf([&](const QString& value) { return !supportedQualities.contains(value); });
+    return filtered.isEmpty() ? chain : filtered;
+}
+
+QUrl OnlineMusicService::buildLxRequestUrl(const QString& baseOrTemplate, const QString& lxSource,
+                                           const QString& songId, const QString& lxQuality, const TrackInfo& track) {
+    QString value = baseOrTemplate.trimmed();
+    const auto encode = [](const QString& part) { return QString::fromLatin1(QUrl::toPercentEncoding(part)); };
+    if (value.contains(QLatin1Char('{'))) {
+        value.replace(QStringLiteral("{source}"), encode(lxSource));
+        value.replace(QStringLiteral("{id}"), encode(songId));
+        value.replace(QStringLiteral("{quality}"), encode(lxQuality));
+        value.replace(QStringLiteral("{title}"), encode(track.title));
+        value.replace(QStringLiteral("{artist}"), encode(track.artist));
+        value.replace(QStringLiteral("{album}"), encode(track.album));
+        if (value.contains(QLatin1Char('{'))) return {};
+    } else {
+        QUrl base(value);
+        base.setPath(lxBasePath(base) + QStringLiteral("/url/") + encode(lxSource)
+                     + QLatin1Char('/') + encode(songId) + QLatin1Char('/') + encode(lxQuality), QUrl::TolerantMode);
+        value = base.toString(QUrl::FullyEncoded);
+    }
+    return QUrl(httpStreamUrl(value));
+}
+
+ResolvedStreamInfo OnlineMusicService::parseLxUrlResponse(const BlockingHttpResult& res,
+                                                          const QString& requestedLxQuality,
+                                                          const QString& backendLabel) {
+    ResolvedStreamInfo out;
+    if (res.aborted || res.timedOut) {
+        out.error = res.aborted ? tr("LX URL lookup canceled") : tr("LX URL lookup timed out");
+        return out;
+    }
+
+    QJsonObject root;
+    QJsonObject item;
+    if (res.statusCode >= 300 && res.statusCode < 400) {
+        out.streamUrl = httpStreamUrl(res.redirectLocation.toString(QUrl::FullyEncoded));
+    } else {
+        const auto json = QJsonDocument::fromJson(res.body);
+        root = json.object();
+        if (json.isObject()) {
+            const auto code = root.value(QStringLiteral("code"));
+            if (res.ok && (code.isUndefined() || code.toInt(-1) == 0 || code.toInt(-1) == 200)) {
+                const auto data = root.value(QStringLiteral("data"));
+                item = data.toObject();
+                out.streamUrl = httpStreamUrl(data.isObject() ? item.value(QStringLiteral("url")) : data);
+                if (out.streamUrl.isEmpty()) out.streamUrl = httpStreamUrl(root.value(QStringLiteral("url")));
+            }
+        } else if (res.ok) {
+            out.streamUrl = httpStreamUrl(QString::fromUtf8(res.body));
+        }
+    }
+    if (out.streamUrl.isEmpty()) {
+        out.error = root.value(QStringLiteral("error")).toString();
+        if (out.error.isEmpty()) out.error = extractJsonMessage(res.body);
+        if (out.error.isEmpty()) out.error = res.errorString;
+        if (out.error.isEmpty()) out.error = tr("LX source returned no playable stream URL");
+        return out;
+    }
+
+    const QString type = normalizeCodecTag(item.value(QStringLiteral("type")).toString(
+        root.value(QStringLiteral("type")).toString()));
+    const QString quality = item.value(QStringLiteral("quality")).toString(root.value(QStringLiteral("quality")).toString());
+    QString level = lxAppQuality(quality.trimmed().toLower());
+    if (level.isEmpty()) level = lxAppQuality(type);
+    if (level.isEmpty()) level = lxAppQuality(requestedLxQuality.trimmed().toLower());
+    const QString codecHint = isLosslessQuality(level) ? QStringLiteral("flac") : QStringLiteral("mp3");
+    const QUrl streamUrl(out.streamUrl);
+    const bool audioResponse = res.contentType.startsWith(QStringLiteral("audio/"), Qt::CaseInsensitive);
+    out.codecHint = isLosslessCodec(type) || isExplicitLossyCodec(type) ? type
+        : StreamCacheManager::inferExtension(res.contentType, streamUrl, audioResponse ? QString() : codecHint);
+    int br = item.value(QStringLiteral("br")).toInt(root.value(QStringLiteral("br")).toInt());
+    if (br > 0 && br < 10000) br *= 1000;
+    if (isLosslessCodec(out.codecHint) && !isLosslessQuality(level)) level.clear();
+    if (isExplicitLossyCodec(out.codecHint) && isLosslessQuality(level)) level.clear();
+    if (br > 0 && isExplicitLossyCodec(out.codecHint)) level.clear();
+    out.qualityResolved = resolvedQualityLevel(level, out.codecHint, br);
+    out.bitrateKbps = br > 0 ? br / 1000 : (isLosslessQuality(out.qualityResolved) ? 0 : qualityToBitrate(out.qualityResolved) / 1000);
+    out.formatBadge = formatBadgeForQuality(out.qualityResolved, out.codecHint);
+    out.ok = true;
+    out.backendUsed = backendLabel;
+    return out;
 }
 
 QUrl OnlineMusicService::buildNeteaseUrl(const QString& base,
@@ -666,7 +1158,7 @@ OnlinePlaylistDetail OnlineMusicService::parseNeteasePlaylistDetailJson(const QB
 OnlinePlaylistDetail OnlineMusicService::parseQqPlaylistDetailJson(const QByteArray& jsonBytes) {
     OnlinePlaylistDetail detail;
     detail.info.source = QStringLiteral("tencent");
-    const QJsonObject root = QJsonDocument::fromJson(jsonBytes).object();
+    const QJsonObject root = parseQqJsonObject(jsonBytes);
     const QJsonArray lists = root.value(QStringLiteral("cdlist")).toArray();
     if (root.value(QStringLiteral("code")).toInt() != 0 || lists.isEmpty()) {
         detail.error = tr("QQ Music playlist not found.");
@@ -695,10 +1187,7 @@ OnlinePlaylistDetail OnlineMusicService::parseQqPlaylistDetailJson(const QByteAr
         track.artist = joinArtistNames(song.value(QStringLiteral("singer")).toArray());
         track.album = song.value(QStringLiteral("albumname")).toString().trimmed();
         track.remoteAlbumId = song.value(QStringLiteral("albummid")).toString().trimmed();
-        if (!track.remoteAlbumId.isEmpty()) {
-            track.coverUrl = QStringLiteral("https://y.gtimg.cn/music/photo_new/T002R300x300M000")
-                + track.remoteAlbumId + QStringLiteral(".jpg");
-        }
+        track.coverUrl = qqAlbumCover(track.remoteAlbumId);
         track.durationMs = song.value(QStringLiteral("interval")).toInteger() * 1000;
         track.formatBadge = song.value(QStringLiteral("sizeflac")).toInteger() > 0
             ? QStringLiteral("Lossless") : QStringLiteral("Online");
@@ -810,6 +1299,140 @@ OnlineLyricsResult OnlineMusicService::parseNeteaseLyricsJson(const QByteArray& 
     return res;
 }
 
+QVector<TrackInfo> OnlineMusicService::parseQqSearchSongsJson(const QByteArray& jsonBytes, QString* errorOut) {
+    return qqMusicuTracks(qqSearchRows(jsonBytes, u"song"_s, errorOut));
+}
+
+QVector<OnlineAlbumItem> OnlineMusicService::parseQqSearchAlbumsJson(const QByteArray& jsonBytes, QString* errorOut) {
+    QVector<OnlineAlbumItem> albums;
+    for (const QJsonValue& value : qqSearchRows(jsonBytes, u"album"_s, errorOut)) {
+        const auto obj = value.toObject();
+        OnlineAlbumItem album;
+        album.id = jsonId(obj.value(u"albumMID"_s));
+        if (album.id.isEmpty()) continue;
+        album.source = u"tencent"_s;
+        album.name = qqText(obj, u"albumName"_s);
+        album.artist = qqText(obj, u"singerName"_s);
+        if (album.artist.isEmpty()) album.artist = qqSingerNames(obj.value(u"singer_list"_s).toArray());
+        album.artistId = jsonId(obj.value(u"singerMID"_s));
+        album.coverUrl = upgradeQqImageUrl(obj.value(u"albumPic"_s).toString());
+        const QString fallback = qqAlbumCover(album.id);
+        if (album.coverUrl.isEmpty()) album.coverUrl = fallback;
+        if (fallback != album.coverUrl) album.fallbackCoverUrl = fallback;
+        album.year = obj.value(u"publicTime"_s).toString().left(4).toInt();
+        album.trackCount = obj.value(u"song_count"_s).toInt();
+        albums.push_back(std::move(album));
+    }
+    return albums;
+}
+
+QVector<OnlineArtistItem> OnlineMusicService::parseQqSearchArtistsJson(const QByteArray& jsonBytes, QString* errorOut) {
+    const auto root = parseQqJsonObject(jsonBytes);
+    const auto smartboxRows = qqSmartboxArtistRows(root);
+    if (smartboxRows.isArray()) {
+        if (errorOut) errorOut->clear();
+        return qqSmartboxArtists(smartboxRows.toArray());
+    }
+
+    QVector<OnlineArtistItem> artists;
+    const auto data = qqSearchData(root);
+    if (data.isObject() && !root.contains(u"req"_s)) {
+        if (errorOut) errorOut->clear();
+        mergeQqSongSearchArtists(artists, data.toObject());
+        return artists;
+    }
+
+    const auto rows = qqMusicuSearchRows(root, u"singer"_s);
+    if (errorOut) *errorOut = qqSearchError(rows.isArray());
+    for (const QJsonValue& value : rows.toArray()) {
+        const auto obj = value.toObject();
+        const auto id = jsonId(obj.value(u"singerMID"_s));
+        if (id.isEmpty()) continue;
+        auto artist = qqSearchArtist(id, qqText(obj, u"singerName"_s), obj.value(u"singerPic"_s).toString());
+        artist.albumCount = obj.value(u"albumNum"_s).toInt();
+        artist.trackCount = obj.value(u"songNum"_s).toInt();
+        artists.push_back(std::move(artist));
+    }
+    return artists;
+}
+
+QVector<OnlinePlaylistItem> OnlineMusicService::parseQqSearchPlaylistsJson(const QByteArray& jsonBytes, QString* errorOut) {
+    QVector<OnlinePlaylistItem> playlists;
+    for (const QJsonValue& value : qqSearchRows(jsonBytes, u"songlist"_s, errorOut)) {
+        const auto obj = value.toObject();
+        OnlinePlaylistItem playlist;
+        playlist.id = jsonId(obj.value(u"dissid"_s));
+        if (playlist.id.isEmpty()) continue;
+        playlist.source = u"tencent"_s;
+        playlist.name = qqText(obj, u"dissname"_s);
+        playlist.creator = qqText(obj.value(u"creator"_s).toObject(), u"name"_s);
+        playlist.coverUrl = upgradeQqImageUrl(obj.value(u"imgurl"_s).toString());
+        playlist.trackCount = obj.value(u"song_count"_s).toInt();
+        playlist.playCount = obj.value(u"listennum"_s).toInteger();
+        playlist.description = qqText(obj, u"introduction"_s);
+        playlists.push_back(std::move(playlist));
+    }
+    return playlists;
+}
+
+OnlineAlbumDetail OnlineMusicService::parseQqAlbumDetailJson(const QByteArray& jsonBytes) {
+    OnlineAlbumDetail res;
+    const auto root = parseQqJsonObject(jsonBytes);
+    const auto info = qqRpcData(root, u"info"_s);
+    const auto basic = info.value(u"basicInfo"_s).toObject();
+    res.info.source = u"tencent"_s;
+    res.info.id = jsonId(basic.value(u"albumMid"_s));
+    res.info.name = qqText(basic, u"albumName"_s);
+    res.info.year = basic.value(u"publishDate"_s).toString().left(4).toInt();
+    res.info.description = qqText(basic, u"desc"_s);
+    res.info.coverUrl = qqAlbumCover(res.info.id);
+    res.info.artist = qqSingerNames(info.value(u"singer"_s).toObject().value(u"singerList"_s).toArray(), &res.info.artistId);
+    const auto songs = qqRpcData(root, u"songs"_s);
+    res.tracks = qqMusicuTracks(songs.value(u"songList"_s).toArray());
+    res.info.trackCount = songs.value(u"totalNum"_s).toInt(static_cast<int>(res.tracks.size()));
+    for (auto& track : res.tracks) {
+        if (track.album.isEmpty()) track.album = res.info.name;
+        if (track.remoteAlbumId.isEmpty()) track.remoteAlbumId = res.info.id;
+        if (track.coverUrl.isEmpty()) track.coverUrl = res.info.coverUrl;
+        if (track.year == 0) track.year = res.info.year;
+    }
+    res.ok = !res.info.id.isEmpty() || !res.tracks.isEmpty();
+    if (!res.ok) res.error = tr("Failed to load QQ Music album.");
+    return res;
+}
+
+OnlineArtistDetail OnlineMusicService::parseQqArtistDetailJson(const QByteArray& jsonBytes) {
+    OnlineArtistDetail res;
+    const auto root = parseQqJsonObject(jsonBytes);
+    const auto singers = qqRpcData(root, u"info"_s).value(u"singer_list"_s).toArray();
+    const auto singer = singers.isEmpty() ? QJsonObject() : singers.first().toObject();
+    const auto basic = singer.value(u"basic_info"_s).toObject();
+    res.info.source = u"tencent"_s;
+    res.info.id = jsonId(basic.value(u"singer_mid"_s));
+    res.info.name = qqText(basic, u"name"_s);
+    res.info.briefDesc = qqText(singer.value(u"ex_info"_s).toObject(), u"desc"_s);
+    const QString pmid = jsonId(basic.value(u"singer_pmid"_s));
+    res.info.coverUrl = qqArtistCover(pmid.isEmpty() ? res.info.id : pmid);
+    if (!pmid.isEmpty() && pmid != res.info.id) res.info.fallbackCoverUrl = qqArtistCover(res.info.id);
+    const auto songs = qqRpcData(root, u"songs"_s);
+    res.tracks = qqMusicuTracks(songs.value(u"songList"_s).toArray());
+    res.info.trackCount = songs.value(u"totalNum"_s).toInt(static_cast<int>(res.tracks.size()));
+    res.ok = !res.info.id.isEmpty() || !res.tracks.isEmpty();
+    if (!res.ok) res.error = tr("Failed to load QQ Music artist.");
+    return res;
+}
+
+OnlineLyricsResult OnlineMusicService::parseQqLyricsJson(const QByteArray& jsonBytes) {
+    OnlineLyricsResult res;
+    const auto root = parseQqJsonObject(jsonBytes);
+    if (root.value(u"code"_s).toInt(-1) != 0) return res;
+    res.lrc = decodeHtmlEntities(root.value(u"lyric"_s).toString());
+    res.tlyric = decodeHtmlEntities(root.value(u"trans"_s).toString());
+    res.ok = !res.lrc.trimmed().isEmpty();
+    if (res.ok) res.sourceLabel = u"QQ Music LRC"_s;
+    return res;
+}
+
 QVector<TrackInfo> OnlineMusicService::parseMetingTracksJson(const QByteArray& jsonBytes, const QString& fallbackAlbum,
                                                             const QString& defaultSource) {
     QVector<TrackInfo> out;
@@ -883,24 +1506,14 @@ void OnlineMusicService::asyncGet(
     const std::weak_ptr weakRequest = doRequest;
     *doRequest = [this, timeoutMs, followRedirects, callback, weakRequest, headers](
                      const QUrl& curUrl, const QString& curCookie, int hop) {
-        QNetworkRequest req(curUrl);
-        req.setAttribute(QNetworkRequest::Http2AllowedAttribute, false);
-        for (const auto& [name, value] : headers) req.setRawHeader(name, value);
+        QNetworkRequest req = onlineRequest(curUrl, headers);
         req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
-        req.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("Virela/2.0"));
         if (!curCookie.isEmpty()) {
             req.setRawHeader("Cookie", curCookie.toUtf8());
         }
 
         QNetworkReply* reply = ensureNam()->get(req);
-        auto timedOut = std::make_shared<bool>(false);
-        auto* timer = new QTimer(reply);
-        timer->setSingleShot(true);
-        connect(timer, &QTimer::timeout, reply, [reply, timedOut]() {
-            *timedOut = true;
-            reply->abort();
-        });
-        timer->start(std::max(500, timeoutMs));
+        const auto timedOut = abortOnTimeout(reply, timeoutMs);
 
         connect(reply, &QNetworkReply::finished, this,
                 [reply, curUrl, curCookie, hop, followRedirects, callback, timedOut, doRequest = weakRequest.lock()]() {
@@ -928,6 +1541,38 @@ void OnlineMusicService::asyncGet(
     };
 
     (*doRequest)(url, cookie, 0);
+}
+
+void OnlineMusicService::asyncPostJson(
+    const QUrl& url, const QByteArray& jsonBody, int timeoutMs,
+    std::function<void(bool, int, QByteArray, QString)> callback,
+    const QList<std::pair<QByteArray, QByteArray>>& headers) {
+    if (!url.isValid() || url.isEmpty()) {
+        if (callback) callback(false, 0, {}, u"Backend URL is not configured"_s);
+        return;
+    }
+    auto request = onlineRequest(url, headers);
+    request.setHeader(QNetworkRequest::ContentTypeHeader, u"application/json; charset=utf-8"_s);
+    request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
+    auto* reply = ensureNam()->post(request, jsonBody);
+    const auto timedOut = abortOnTimeout(reply, timeoutMs);
+    connect(reply, &QNetworkReply::finished, this, [reply, timedOut, callback = std::move(callback)]() {
+        const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const bool ok = !*timedOut && status >= 200 && status < 300 && reply->error() == QNetworkReply::NoError;
+        const QString error = *timedOut ? u"Request timed out"_s : reply->errorString();
+        auto body = reply->readAll();
+        reply->deleteLater();
+        if (callback) callback(ok, status, std::move(body), ok ? QString() : error);
+    });
+}
+
+void OnlineMusicService::postQqMusicu(const QJsonObject& request,
+                                     std::function<void(bool, QByteArray, QString)> callback) {
+    const QUrl url = buildNeteaseUrl(qqPlaybackBaseUrl_, u"/cgi-bin/musicu.fcg"_s);
+    asyncPostJson(url, QJsonDocument(request).toJson(QJsonDocument::Compact), kDefaultTimeoutMs,
+                  [callback = std::move(callback)](bool ok, int, QByteArray body, QString error) {
+        callback(ok, std::move(body), std::move(error));
+    }, kQqHeaders);
 }
 
 void OnlineMusicService::testConnections(std::function<void(BackendTestResult netease, BackendTestResult meting)> callback) {
@@ -1011,158 +1656,297 @@ void OnlineMusicService::testConnections(std::function<void(BackendTestResult ne
     }
 }
 
-void OnlineMusicService::searchSongs(const QString& query, int limit, int offset,
-                                     std::function<void(bool ok, QVector<TrackInfo> tracks, QString error)> callback) {
-    const ConfigSnapshot cfg = configSnapshot();
+void OnlineMusicService::testLxSourceConnection(std::function<void(BackendTestResult)> callback) {
+    if (!callback) return;
+    const auto cfg = configSnapshot();
+    BackendTestResult script;
+    script.configured = !cfg.lxScriptPath.isEmpty();
+    script.ok = cfg.lxEndpoint.ready;
+    if (script.configured) {
+        script.message = cfg.lxScriptStatus.isEmpty() ? tr("LX script is unavailable") : cfg.lxScriptStatus;
+    }
+    if (cfg.lxApiUrl.isEmpty()) {
+        if (!script.configured) script.message = tr("Optional (not configured)");
+        callback(script);
+        return;
+    }
+
+    QUrl base = buildLxRequestUrl(cfg.lxApiUrl, QStringLiteral("wy"), QStringLiteral("0"), QStringLiteral("128k"));
+    const bool isTemplate = cfg.lxApiUrl.contains(QLatin1Char('{'));
+    const QString path = isTemplate ? QString() : lxBasePath(QUrl(cfg.lxApiUrl));
+    QElapsedTimer timer;
+    timer.start();
+    auto finish = [callback = std::move(callback), script, timer](
+                      bool ok, int status, const QString& error) {
+        BackendTestResult result;
+        result.configured = true;
+        result.ok = script.ok || (ok && status >= 200 && status < 400);
+        result.statusCode = status;
+        result.latencyMs = static_cast<int>(timer.elapsed());
+        const QString http = ok && status >= 200 && status < 400
+            ? tr("LX HTTP connected (%1 ms)").arg(result.latencyMs)
+            : tr("LX HTTP connection failed (%1)").arg(error.isEmpty() ? tr("HTTP %1").arg(status) : error);
+        result.message = script.configured ? script.message + QStringLiteral(" · ") + http : http;
+        callback(result);
+    };
+    if (base.isEmpty()) {
+        finish(false, 0, tr("Invalid LX HTTP API URL"));
+        return;
+    }
+    base.setPath(path + QLatin1Char('/'), QUrl::TolerantMode);
+    base.setFragment({});
+    if (isTemplate) base.setQuery(QString());
+    QUrl health = base;
+    health.setPath(path + QStringLiteral("/health"), QUrl::TolerantMode);
+    const auto headers = lxHttpHeaders(cfg.lxApiKey);
+    asyncGet(health, {}, 6000, false,
+             [this, base, headers, finish](bool ok, int status, const QByteArray&, const QUrl&, const QString& error) {
+        if (ok && status >= 200 && status < 400) {
+            finish(ok, status, error);
+            return;
+        }
+        asyncGet(base, {}, 6000, false,
+                 [finish](bool rootOk, int rootStatus, const QByteArray&, const QUrl&, const QString& rootError) {
+            finish(rootOk, rootStatus, rootError);
+        }, headers);
+    }, headers);
+}
+
+void OnlineMusicService::searchQqArtistsPrimary(
+    const QString& query, int count, std::function<void(bool, QVector<OnlineArtistItem>, QString)> callback) {
+    struct Replies {
+        int pending = 2;
+        QJsonValue smartboxRows;
+        QJsonValue songData;
+    };
+    const auto replies = std::make_shared<Replies>();
+    const auto finish = [replies, count, callback = std::move(callback)] {
+        if (--replies->pending > 0) return;
+        const bool success = replies->smartboxRows.isArray() || replies->songData.isObject();
+        auto artists = qqSmartboxArtists(replies->smartboxRows.toArray());
+        mergeQqSongSearchArtists(artists, replies->songData.toObject());
+        if (count >= 0 && artists.size() > count) artists.resize(count);
+        callback(success, std::move(artists), qqSearchError(success));
+    };
+
+    const auto smartbox = buildNeteaseUrl(qqApiBaseUrl_, u"/splcloud/fcgi-bin/smartbox_new.fcg"_s, {
+        {u"is_xml"_s, u"0"_s}, {u"key"_s, query}, {u"inCharset"_s, u"utf8"_s}, {u"outCharset"_s, u"utf-8"_s}
+    });
+    asyncGet(smartbox, {}, kDefaultTimeoutMs, true,
+             [replies, finish](bool ok, int, const QByteArray& body, const QUrl&, const QString&) {
+        if (ok) replies->smartboxRows = qqSmartboxArtistRows(parseQqJsonObject(body));
+        finish();
+    }, kQqHeaders);
+
+    const auto songs = buildNeteaseUrl(qqApiBaseUrl_, kQqSearchCpPath, qqSearchCpParams(query, 15, 1, u"0"_s));
+    asyncGet(songs, {}, kDefaultTimeoutMs, true,
+             [replies, finish](bool ok, int, const QByteArray& body, const QUrl&, const QString&) {
+        if (ok) replies->songData = qqSearchData(parseQqJsonObject(body));
+        finish();
+    }, kQqHeaders);
+}
+
+template<typename Item>
+void OnlineMusicService::searchQqCatalog(
+    const QString& query, int count, int offset, QqSearchType type, const QString& metingUrl,
+    QVector<Item> (*parse)(const QByteArray&, QString*), std::function<void(bool, QVector<Item>, QString)> callback) {
+    const qint64 page = static_cast<qint64>(offset) / std::max(1, count) + 1;
+    const auto fallback = [this, query, count, page, type, metingUrl, parse, callback](QString primaryError) {
+        const auto onFailure = [this, query, metingUrl, callback](QString error) {
+            if constexpr (std::is_same_v<Item, TrackInfo>) {
+                if (!metingUrl.isEmpty()) {
+                    const auto url = buildMetingUrl(metingUrl, u"tencent"_s, u"search"_s, query);
+                    asyncGet(url, {}, kDefaultTimeoutMs, true,
+                             [callback, error](bool ok, int, const QByteArray& body, const QUrl&, const QString&) {
+                        auto tracks = ok ? parseMetingTracksJson(body, {}, u"tencent"_s) : QVector<TrackInfo>{};
+                        const bool success = !tracks.isEmpty();
+                        callback(success, std::move(tracks), success ? QString() : error);
+                    });
+                    return;
+                }
+            }
+            callback(false, {}, std::move(error));
+        };
+
+        if (qqPlaybackBaseUrl_.isEmpty()) {
+            onFailure(std::move(primaryError));
+            return;
+        }
+        const QJsonObject params{
+            {u"grp"_s, 1}, {u"num_per_page"_s, count}, {u"page_num"_s, page},
+            {u"query"_s, query}, {u"search_type"_s, static_cast<int>(type)}
+        };
+        postQqMusicu({
+            {u"comm"_s, QJsonObject{{u"ct"_s, u"19"_s}, {u"cv"_s, u"1859"_s}, {u"uin"_s, u"0"_s}}},
+            {u"req"_s, qqRpc(u"music.search.SearchCgiService"_s, u"DoSearchForQQMusicDesktop"_s, params)}
+        }, [parse, callback, onFailure](bool ok, const QByteArray& body, QString error) {
+            auto items = ok ? parse(body, &error) : QVector<Item>{};
+            if (ok && error.isEmpty()) callback(true, std::move(items), {});
+            else onFailure(std::move(error));
+        });
+    };
+
+    if (qqApiBaseUrl_.isEmpty()) {
+        fallback(qqSearchError(false));
+        return;
+    }
+    if constexpr (std::is_same_v<Item, OnlineArtistItem>) {
+        searchQqArtistsPrimary(query, count, [callback, fallback](bool ok, QVector<OnlineArtistItem> items, QString error) {
+            if (ok) callback(true, std::move(items), {});
+            else fallback(std::move(error));
+        });
+    } else {
+        const bool playlist = type == QqSearchType::Playlists;
+        const auto url = playlist
+            ? buildNeteaseUrl(qqApiBaseUrl_, u"/soso/fcgi-bin/client_music_search_songlist"_s,
+                              qqPlaylistSearchParams(query, count, page))
+            : buildNeteaseUrl(qqApiBaseUrl_, kQqSearchCpPath,
+                              qqSearchCpParams(query, count, page, type == QqSearchType::Albums ? u"8"_s : u"0"_s));
+        asyncGet(url, {}, kDefaultTimeoutMs, true,
+                 [parse, callback, fallback](bool ok, int, const QByteArray& body, const QUrl&, QString error) {
+            auto items = ok ? parse(body, &error) : QVector<Item>{};
+            if (ok && error.isEmpty()) callback(true, std::move(items), {});
+            else fallback(std::move(error));
+        }, playlist ? kQqPlaylistSearchHeaders : kQqHeaders);
+    }
+}
+
+template<typename Item>
+void OnlineMusicService::searchCatalog(
+    const QString& query, int limit, int offset, const QString& source, QqSearchType qqType,
+    int neteaseType, const QString& neteaseConfigError,
+    QVector<Item> (*parseQq)(const QByteArray&, QString*),
+    QVector<Item> (*parseNetease)(const QByteArray&, QString*),
+    std::function<void(bool, QVector<Item>, QString)> callback) {
+    if (!callback) return;
     const QString q = query.trimmed();
     if (q.isEmpty()) {
-        if (callback) callback(true, {}, {});
+        callback(true, {}, {});
         return;
     }
 
-    if (!cfg.neteaseUrl.isEmpty()) {
-        const QUrl url = buildNeteaseUrl(cfg.neteaseUrl, QStringLiteral("/cloudsearch"), {
-            {QStringLiteral("keywords"), q},
-            {QStringLiteral("type"), QStringLiteral("1")},
-            {QStringLiteral("limit"), QString::number(limit)},
-            {QStringLiteral("offset"), QString::number(offset)}
-        });
-        asyncGet(url, cfg.cookie, kDefaultTimeoutMs, true,
-                 [this, cfg, q, limit, offset, callback](bool ok, int status, const QByteArray& body, const QUrl&, const QString& err) {
-            if (status == 404) {
-                const QUrl fb = buildNeteaseUrl(cfg.neteaseUrl, QStringLiteral("/search"), {
-                    {QStringLiteral("keywords"), q},
-                    {QStringLiteral("type"), QStringLiteral("1")},
-                    {QStringLiteral("limit"), QString::number(limit)},
-                    {QStringLiteral("offset"), QString::number(offset)}
+    const auto cfg = configSnapshot();
+    const bool neteaseAvailable = !cfg.neteaseUrl.isEmpty()
+        || (qqType == QqSearchType::Songs && !cfg.metingUrl.isEmpty());
+
+    const auto searchQq = [&](int count, const auto& done) {
+        searchQqCatalog<Item>(q, count, offset, qqType, cfg.metingUrl, parseQq, done);
+    };
+
+    const auto searchNetease = [&](int count, const auto& done) {
+        if (!neteaseAvailable) {
+            done(false, {}, neteaseConfigError);
+            return;
+        }
+        if constexpr (std::is_same_v<Item, TrackInfo>) {
+            if (cfg.neteaseUrl.isEmpty()) {
+                const auto url = buildMetingUrl(cfg.metingUrl, u"netease"_s, u"search"_s, q);
+                asyncGet(url, cfg.cookie, kDefaultTimeoutMs, true,
+                         [done, aggregate = source == u"all"_s, count](bool ok, int, const QByteArray& body,
+                                                                        const QUrl&, const QString& error) {
+                    auto tracks = ok ? parseMetingTracksJson(body) : QVector<TrackInfo>{};
+                    if (ok && tracks.isEmpty()) tracks = parseNeteaseSongsJson(body);
+                    if (aggregate && tracks.size() > count) tracks.resize(count);
+                    done(ok, std::move(tracks), error);
                 });
-                asyncGet(fb, cfg.cookie, kDefaultTimeoutMs, true, [callback](bool ok2, int, const QByteArray& body2, const QUrl&, const QString& err2) {
-                    if (!ok2) {
-                        if (callback) callback(false, {}, err2);
-                        return;
-                    }
-                    QString parseErr;
-                    auto tracks = parseNeteaseSongsJson(body2, &parseErr);
-                    if (callback) callback(parseErr.isEmpty(), std::move(tracks), parseErr);
-                });
                 return;
             }
-            if (!ok) {
-                if (callback) callback(false, {}, err);
+        }
+        const QVector<std::pair<QString, QString>> params{
+            {u"keywords"_s, q}, {u"type"_s, QString::number(neteaseType)},
+            {u"limit"_s, QString::number(count)}, {u"offset"_s, QString::number(offset)}
+        };
+        const auto parseReply = [parseNetease, done](bool ok, int, const QByteArray& body, const QUrl&, QString error) {
+            auto items = ok ? parseNetease(body, &error) : QVector<Item>{};
+            const bool success = ok && error.isEmpty();
+            done(success, std::move(items), std::move(error));
+        };
+        asyncGet(buildNeteaseUrl(cfg.neteaseUrl, u"/cloudsearch"_s, params), cfg.cookie, kDefaultTimeoutMs, true,
+                 [this, qqType, base = cfg.neteaseUrl, cookie = cfg.cookie, params, parseReply](
+                     bool ok, int status, const QByteArray& body, const QUrl& location, const QString& error) {
+            if (qqType == QqSearchType::Songs && status == 404) {
+                asyncGet(buildNeteaseUrl(base, u"/search"_s, params), cookie, kDefaultTimeoutMs, true, parseReply);
                 return;
             }
-            QString parseErr;
-            auto tracks = parseNeteaseSongsJson(body, &parseErr);
-            if (callback) callback(parseErr.isEmpty(), std::move(tracks), parseErr);
+            parseReply(ok, status, body, location, error);
         });
+    };
+
+    if (source == u"tencent"_s || (source == u"all"_s && !neteaseAvailable && isQqSearchAvailable())) {
+        searchQq(limit, callback);
+        return;
+    }
+    if (source != u"all"_s || !isQqSearchAvailable()) {
+        searchNetease(limit, callback);
         return;
     }
 
-    if (!cfg.metingUrl.isEmpty()) {
-        const QUrl url = buildMetingUrl(cfg.metingUrl, QStringLiteral("netease"), QStringLiteral("search"), q);
-        asyncGet(url, cfg.cookie, kDefaultTimeoutMs, true, [callback](bool ok, int, const QByteArray& body, const QUrl&, const QString& err) {
-            if (!ok) {
-                if (callback) callback(false, {}, err);
-                return;
-            }
-            auto tracks = parseMetingTracksJson(body);
-            if (tracks.isEmpty()) tracks = parseNeteaseSongsJson(body);
-            if (callback) callback(true, std::move(tracks), {});
-        });
-        return;
-    }
+    struct AggregateSearch {
+        int pending = 2;
+        bool anySuccess = false;
+        QVector<Item> qq;
+        QVector<Item> netease;
+        QStringList errors;
+    };
+    const auto state = std::make_shared<AggregateSearch>();
+    const auto finish = [state, q, limit, callback = std::move(callback)](
+                            QVector<Item>& result, bool ok, QVector<Item> items, QString error) {
+        if (ok) {
+            state->anySuccess = true;
+            result = std::move(items);
+        } else if (!error.isEmpty() && !state->errors.contains(error)) {
+            state->errors.append(std::move(error));
+        }
+        if (--state->pending > 0) return;
+        if (!state->anySuccess) {
+            callback(false, {}, state->errors.join(u" · "_s));
+            return;
+        }
+        if constexpr (std::is_same_v<Item, TrackInfo>) {
+            callback(true, mergeAggregateTracks(std::move(state->qq), std::move(state->netease), q, limit), {});
+        } else {
+            callback(true, mergeAggregateCatalog(std::move(state->qq), std::move(state->netease), q, limit), {});
+        }
+    };
+    const int perSourceLimit = std::max(15, limit / 2 + limit % 2);
+    searchQq(perSourceLimit, [state, finish](bool ok, QVector<Item> items, QString error) {
+        finish(state->qq, ok, std::move(items), std::move(error));
+    });
+    searchNetease(perSourceLimit, [state, finish](bool ok, QVector<Item> items, QString error) {
+        finish(state->netease, ok, std::move(items), std::move(error));
+    });
+}
 
-    if (callback) callback(false, {}, tr("Please configure a Netease API or Meting API URL in Settings."));
+void OnlineMusicService::searchSongs(const QString& query, int limit, int offset,
+                                     std::function<void(bool, QVector<TrackInfo>, QString)> callback,
+                                     const QString& source) {
+    searchCatalog(query, limit, offset, source, QqSearchType::Songs, 1,
+                  tr("Please configure a Netease API or Meting API URL in Settings."),
+                  parseQqSearchSongsJson, parseNeteaseSongsJson, std::move(callback));
 }
 
 void OnlineMusicService::searchAlbums(const QString& query, int limit, int offset,
-                                      std::function<void(bool ok, QVector<OnlineAlbumItem> albums, QString error)> callback) {
-    const ConfigSnapshot cfg = configSnapshot();
-    const QString q = query.trimmed();
-    if (q.isEmpty()) {
-        if (callback) callback(true, {}, {});
-        return;
-    }
-    if (cfg.neteaseUrl.isEmpty()) {
-        if (callback) callback(false, {}, tr("Album search requires NeteaseCloudMusicApi URL in Settings."));
-        return;
-    }
-
-    const QUrl url = buildNeteaseUrl(cfg.neteaseUrl, QStringLiteral("/cloudsearch"), {
-        {QStringLiteral("keywords"), q},
-        {QStringLiteral("type"), QStringLiteral("10")},
-        {QStringLiteral("limit"), QString::number(limit)},
-        {QStringLiteral("offset"), QString::number(offset)}
-    });
-    asyncGet(url, cfg.cookie, kDefaultTimeoutMs, true, [callback](bool ok, int, const QByteArray& body, const QUrl&, const QString& err) {
-        if (!ok) {
-            if (callback) callback(false, {}, err);
-            return;
-        }
-        QString parseErr;
-        auto albums = parseNeteaseAlbumsJson(body, &parseErr);
-        if (callback) callback(parseErr.isEmpty(), std::move(albums), parseErr);
-    });
+                                      std::function<void(bool, QVector<OnlineAlbumItem>, QString)> callback,
+                                      const QString& source) {
+    searchCatalog(query, limit, offset, source, QqSearchType::Albums, 10,
+                  tr("Album search requires NeteaseCloudMusicApi URL in Settings."),
+                  parseQqSearchAlbumsJson, parseNeteaseAlbumsJson, std::move(callback));
 }
 
 void OnlineMusicService::searchArtists(const QString& query, int limit, int offset,
-                                       std::function<void(bool ok, QVector<OnlineArtistItem> artists, QString error)> callback) {
-    const ConfigSnapshot cfg = configSnapshot();
-    const QString q = query.trimmed();
-    if (q.isEmpty()) {
-        if (callback) callback(true, {}, {});
-        return;
-    }
-    if (cfg.neteaseUrl.isEmpty()) {
-        if (callback) callback(false, {}, tr("Artist search requires NeteaseCloudMusicApi URL in Settings."));
-        return;
-    }
-
-    const QUrl url = buildNeteaseUrl(cfg.neteaseUrl, QStringLiteral("/cloudsearch"), {
-        {QStringLiteral("keywords"), q},
-        {QStringLiteral("type"), QStringLiteral("100")},
-        {QStringLiteral("limit"), QString::number(limit)},
-        {QStringLiteral("offset"), QString::number(offset)}
-    });
-    asyncGet(url, cfg.cookie, kDefaultTimeoutMs, true, [callback](bool ok, int, const QByteArray& body, const QUrl&, const QString& err) {
-        if (!ok) {
-            if (callback) callback(false, {}, err);
-            return;
-        }
-        QString parseErr;
-        auto artists = parseNeteaseArtistsJson(body, &parseErr);
-        if (callback) callback(parseErr.isEmpty(), std::move(artists), parseErr);
-    });
+                                       std::function<void(bool, QVector<OnlineArtistItem>, QString)> callback,
+                                       const QString& source) {
+    searchCatalog(query, limit, offset, source, QqSearchType::Artists, 100,
+                  tr("Artist search requires NeteaseCloudMusicApi URL in Settings."),
+                  parseQqSearchArtistsJson, parseNeteaseArtistsJson, std::move(callback));
 }
 
 void OnlineMusicService::searchPlaylists(const QString& query, int limit, int offset,
-                                         std::function<void(bool ok, QVector<OnlinePlaylistItem> playlists, QString error)> callback) {
-    const ConfigSnapshot cfg = configSnapshot();
-    const QString q = query.trimmed();
-    if (q.isEmpty()) {
-        if (callback) callback(true, {}, {});
-        return;
-    }
-    if (cfg.neteaseUrl.isEmpty()) {
-        if (callback) callback(false, {}, tr("Playlist search requires NeteaseCloudMusicApi URL in Settings."));
-        return;
-    }
-
-    const QUrl url = buildNeteaseUrl(cfg.neteaseUrl, QStringLiteral("/cloudsearch"), {
-        {QStringLiteral("keywords"), q},
-        {QStringLiteral("type"), QStringLiteral("1000")},
-        {QStringLiteral("limit"), QString::number(limit)},
-        {QStringLiteral("offset"), QString::number(offset)}
-    });
-    asyncGet(url, cfg.cookie, kDefaultTimeoutMs, true, [callback](bool ok, int, const QByteArray& body, const QUrl&, const QString& err) {
-        if (!ok) {
-            if (callback) callback(false, {}, err);
-            return;
-        }
-        QString parseErr;
-        auto playlists = parseNeteasePlaylistsJson(body, &parseErr);
-        if (callback) callback(parseErr.isEmpty(), std::move(playlists), parseErr);
-    });
+                                         std::function<void(bool, QVector<OnlinePlaylistItem>, QString)> callback,
+                                         const QString& source) {
+    searchCatalog(query, limit, offset, source, QqSearchType::Playlists, 1000,
+                  tr("Playlist search requires NeteaseCloudMusicApi URL in Settings."),
+                  parseQqSearchPlaylistsJson, parseNeteasePlaylistsJson, std::move(callback));
 }
 
 QVector<OnlineHotSearchItem> OnlineMusicService::parseNeteaseHotSearchJson(const QByteArray& jsonBytes, QString* errorOut) {
@@ -1457,7 +2241,7 @@ void OnlineMusicService::fetchPlaylistDetail(const QString& playlistIdOrUrl,
             }
             if (detail.info.id.isEmpty()) detail.info.id = pid;
             if (callback) callback(std::move(detail));
-        }, {{"Referer", "https://y.qq.com/"}});
+        }, kQqHeaders);
         return;
     }
 
@@ -1516,8 +2300,8 @@ void OnlineMusicService::fetchPlaylistDetail(const QString& playlistIdOrUrl,
 }
 
 void OnlineMusicService::fetchAlbumDetail(const QString& albumId,
-                                          std::function<void(OnlineAlbumDetail detail)> callback) {
-    const ConfigSnapshot cfg = configSnapshot();
+                                          std::function<void(OnlineAlbumDetail detail)> callback,
+                                          const QString& source) {
     const QString aid = albumId.trimmed();
     if (aid.isEmpty()) {
         OnlineAlbumDetail d;
@@ -1526,6 +2310,17 @@ void OnlineMusicService::fetchAlbumDetail(const QString& albumId,
         return;
     }
 
+    if (source == u"tencent"_s) {
+        postQqMusicu({
+            {u"comm"_s, QJsonObject{{u"ct"_s, 24}, {u"cv"_s, 10000}}},
+            {u"info"_s, qqRpc(u"music.musichallAlbum.AlbumInfoServer"_s, u"GetAlbumDetail"_s, {{u"albumMid"_s, aid}})},
+            {u"songs"_s, qqRpc(u"music.musichallAlbum.AlbumSongList"_s, u"GetAlbumSongList"_s,
+                              {{u"albumMid"_s, aid}, {u"begin"_s, 0}, {u"num"_s, 100}, {u"order"_s, 2}})}
+        }, qqDetailCallback(parseQqAlbumDetailJson, std::move(callback)));
+        return;
+    }
+
+    const ConfigSnapshot cfg = configSnapshot();
     if (!cfg.neteaseUrl.isEmpty()) {
         const QUrl url = buildNeteaseUrl(cfg.neteaseUrl, QStringLiteral("/album"), {{QStringLiteral("id"), aid}});
         asyncGet(url, cfg.cookie, kDefaultTimeoutMs, true,
@@ -1583,9 +2378,21 @@ void OnlineMusicService::fetchAlbumDetail(const QString& albumId,
 }
 
 void OnlineMusicService::fetchArtistDetail(const QString& artistId,
-                                           std::function<void(OnlineArtistDetail detail)> callback) {
-    const ConfigSnapshot cfg = configSnapshot();
+                                           std::function<void(OnlineArtistDetail detail)> callback,
+                                           const QString& source) {
     const QString aid = artistId.trimmed();
+    if (!aid.isEmpty() && source == u"tencent"_s) {
+        postQqMusicu({
+            {u"comm"_s, QJsonObject{{u"ct"_s, 24}, {u"cv"_s, 0}}},
+            {u"info"_s, qqRpc(u"music.musichallSinger.SingerInfoInter"_s, u"GetSingerDetail"_s,
+                             {{u"singer_mids"_s, QJsonArray{aid}}, {u"ex_singer"_s, 1}, {u"wiki_singer"_s, 1}})},
+            {u"songs"_s, qqRpc(u"musichall.song_list_server"_s, u"GetSingerSongList"_s,
+                              {{u"singerMid"_s, aid}, {u"begin"_s, 0}, {u"num"_s, 50}, {u"order"_s, 1}})}
+        }, qqDetailCallback(parseQqArtistDetailJson, std::move(callback)));
+        return;
+    }
+
+    const ConfigSnapshot cfg = configSnapshot();
     if (aid.isEmpty() || cfg.neteaseUrl.isEmpty()) {
         OnlineArtistDetail d;
         d.error = aid.isEmpty() ? tr("Invalid artist ID.") : tr("Artist detail requires NeteaseCloudMusicApi URL.");
@@ -1658,6 +2465,21 @@ void OnlineMusicService::fetchLyrics(const QString& remoteId,
             if (callback) callback(std::move(r));
         });
     };
+
+    if (isQq && !qqApiBaseUrl_.isEmpty()) {
+        const QUrl url = buildNeteaseUrl(qqApiBaseUrl_, u"/lyric/fcgi-bin/fcg_query_lyric_new.fcg"_s,
+            {{u"songmid"_s, rid}, {u"format"_s, u"json"_s}, {u"nobase64"_s, u"1"_s}, {u"g_tk"_s, u"5381"_s}});
+        asyncGet(url, {}, 8000, true,
+                 [callback, fallbackMetingLrc](bool ok, int, const QByteArray& body, const QUrl&, const QString&) {
+            auto result = ok ? parseQqLyricsJson(body) : OnlineLyricsResult{};
+            if (!result.ok) {
+                fallbackMetingLrc();
+                return;
+            }
+            if (callback) callback(std::move(result));
+        }, kQqHeaders);
+        return;
+    }
 
     if (!isQq && !cfg.neteaseUrl.isEmpty()) {
         const QUrl url = buildNeteaseUrl(cfg.neteaseUrl, QStringLiteral("/lyric/new"), {{QStringLiteral("id"), rid}});
@@ -1867,7 +2689,7 @@ ResolvedStreamInfo OnlineMusicService::resolveViaMetingBlocking(const ConfigSnap
 
     const int br = qualityToBitrate(quality);
     const QUrl url = buildMetingUrl(cfg.metingUrl, server, QStringLiteral("url"), remoteId, br);
-    const QString cookie = server == QStringLiteral("tencent") ? QString() : cfg.cookie;
+    const QString cookie = server == QStringLiteral("netease") ? cfg.cookie : QString();
     const BlockingHttpResult res = cacheManager_->runBlockingHttpGet(url, cookie, timeoutMs, abortFlag, false);
     if (res.aborted || res.timedOut) {
         out.error = res.aborted ? QStringLiteral("Aborted") : QStringLiteral("Meting URL lookup timed out");
@@ -1998,49 +2820,139 @@ ResolvedStreamInfo OnlineMusicService::resolveStreamBlocking(const TrackInfo& tr
         return err;
     }
 
-    if (track.source == QStringLiteral("tencent")) {
-        ResolvedStreamInfo unavailable;
-        unavailable.error = tr("No playable QQ Music stream was found.");
-        if (isAborted()) return unavailable;
-        if (!cfg.metingUrl.isEmpty()) {
-            const auto meting = resolveViaMetingBlocking(cfg, track.remoteId, quality, abortFlag, timeoutMs,
-                                                         QStringLiteral("tencent"));
-            if (meting.ok || isAborted()) return meting;
+    const QString lxSource = mapSourceToLxCode(track.source);
+    const bool lxConfigured = !cfg.lxApiUrl.isEmpty() || cfg.lxEndpoint.ready;
+    const bool lxFirst = lxConfigured && cfg.priority == QStringLiteral("lx");
+    const bool wantLossless = isLosslessQuality(quality);
+    ResolvedStreamInfo best;
+    const auto needsUpgrade = [&] {
+        return !isAborted() && (!best.ok || best.isTrial || (wantLossless && streamQualityTier(best) < 3));
+    };
+    const auto tryLx = [&] {
+        if (lxConfigured && needsUpgrade()) {
+            pickBetterStream(best, resolveViaLxBlocking(cfg, track, quality, abortFlag, timeoutMs));
         }
-        const auto qq = resolveViaQqBlocking(track.remoteId, abortFlag, std::min(timeoutMs, 5000));
-        if (qq.ok) return qq;
-        if (isAborted() || cfg.neteaseUrl.isEmpty() || !cacheManager_) return unavailable;
-
-        const QString title = normalizedMatchText(track.title);
-        const QString artist = normalizedMatchArtist(track.artist);
-        if (title.isEmpty()) return unavailable;
-        const QUrl search = buildNeteaseUrl(cfg.neteaseUrl, QStringLiteral("/cloudsearch"), {
-            {QStringLiteral("keywords"), (track.title + QLatin1Char(' ') + track.artist).trimmed()},
-            {QStringLiteral("type"), QStringLiteral("1")}, {QStringLiteral("limit"), QStringLiteral("5")}
-        });
-        const auto response = cacheManager_->runBlockingHttpGet(search, cfg.cookie, timeoutMs, abortFlag, true);
-        if (!response.ok || isAborted()) return unavailable;
-
-        const auto candidates = parseNeteaseSongsJson(response.body);
-        const TrackInfo* best = nullptr;
-        qint64 bestDelta = 0;
-        for (const TrackInfo& candidate : candidates) {
-            if (normalizedMatchText(candidate.title) != title) continue;
-            if (!artist.isEmpty() && normalizedMatchArtist(candidate.artist) != artist) continue;
-            const bool hasDurations = track.durationMs > 0 && candidate.durationMs > 0;
-            const qint64 delta = hasDurations ? qAbs(track.durationMs - candidate.durationMs) : 6001;
-            if (hasDurations && delta > 6000) continue;
-            if (!best || delta < bestDelta) {
-                best = &candidate;
-                bestDelta = delta;
-            }
+    };
+    const auto tryMeting = [&](const QString& server) {
+        if (!cfg.metingUrl.isEmpty() && needsUpgrade()) {
+            pickBetterStream(best, resolveViaMetingBlocking(cfg, track.remoteId, quality, abortFlag, timeoutMs, server));
         }
-        if (!best || isAborted()) return unavailable;
-        const auto matched = resolveNeteasePipeline(cfg, *best, quality, abortFlag, timeoutMs);
-        return matched.ok ? matched : unavailable;
+    };
+    const auto tryCrossMatch = [&] {
+        if (!isAborted() && !cfg.neteaseUrl.isEmpty()) {
+            pickBetterStream(best, resolveNeteaseCrossMatch(cfg, track, quality, abortFlag, timeoutMs));
+        }
+    };
+
+    if (lxSource == QStringLiteral("tx")) {
+        if (lxFirst) tryLx();
+        tryMeting(QStringLiteral("tencent"));
+        if (!lxFirst) tryLx();
+        // Keep native QQ playback available for direct QQ playlist links.
+        if (lxConfigured && (!best.ok || (lxFirst && needsUpgrade()))) tryCrossMatch();
+        if (!best.ok && !isAborted()) {
+            pickBetterStream(best, resolveViaQqBlocking(track.remoteId, abortFlag, std::min(timeoutMs, 5000)));
+        }
+        if (!lxConfigured && !best.ok) tryCrossMatch();
+        if (!best.ok) best.error = tr("No playable QQ Music stream was found.");
+        return best;
     }
 
-    return resolveNeteasePipeline(cfg, track, quality, abortFlag, timeoutMs);
+    if (lxSource == QStringLiteral("kw") || lxSource == QStringLiteral("kg") || lxSource == QStringLiteral("mg")) {
+        tryLx();
+        if (!best.ok && lxSource != QStringLiteral("mg")) {
+            tryMeting(lxSource == QStringLiteral("kw") ? QStringLiteral("kuwo") : QStringLiteral("kugou"));
+        }
+        if (!best.ok) tryCrossMatch();
+        if (!best.ok && best.error.isEmpty()) best.error = tr("No playable stream was found.");
+        return best;
+    }
+
+    const bool lxEligible = lxSource == QStringLiteral("wy") || track.source == QStringLiteral("meting");
+    if (lxEligible && lxFirst) tryLx();
+    if (needsUpgrade()) {
+        pickBetterStream(best, resolveNeteasePipeline(cfg, track, quality, abortFlag, timeoutMs));
+    }
+    if (lxEligible && !lxFirst) tryLx();
+    if (!best.ok && best.error.isEmpty()) {
+        best.error = isAborted() ? QStringLiteral("Aborted") : tr("No playable stream was found.");
+    }
+    return best;
+}
+
+ResolvedStreamInfo OnlineMusicService::resolveViaLxBlocking(const ConfigSnapshot& cfg, const TrackInfo& track,
+                                                            const QString& quality,
+                                                            const std::atomic<bool>* abortFlag, int timeoutMs) {
+    const QString source = track.source == QStringLiteral("meting") ? QStringLiteral("wy") : mapSourceToLxCode(track.source);
+    if (source.isEmpty() || !cacheManager_) return {};
+
+    ResolvedStreamInfo result;
+    const auto tryQualities = [&](const QString& backend, const QStringList& supported, const auto& request) {
+        for (const auto& tier : lxQualityFallbackChain(quality, supported)) {
+            if (abortFlag && abortFlag->load(std::memory_order_acquire)) break;
+            const auto response = request(tier);
+            result = parseLxUrlResponse(response, tier, backend);
+            if (result.ok || response.aborted) break;
+        }
+    };
+    const auto& endpoint = cfg.lxEndpoint;
+    if (endpoint.ready && (endpoint.sourceQualities.isEmpty() || endpoint.sourceQualities.contains(source))) {
+        const QUrl url(endpoint.baseUrl + QStringLiteral("/resolve"));
+        const QList<std::pair<QByteArray, QByteArray>> headers{
+            {"X-Virela-Token", endpoint.token.toUtf8()}, {"Content-Type", "application/json"}
+        };
+        QJsonObject payload{
+            {QStringLiteral("source"), source}, {QStringLiteral("songId"), track.remoteId},
+            {QStringLiteral("title"), track.title}, {QStringLiteral("artist"), track.artist},
+            {QStringLiteral("album"), track.album}, {QStringLiteral("durationMs"), track.durationMs}
+        };
+        tryQualities(QStringLiteral("lx-script"), endpoint.sourceQualities.value(source), [&](const QString& tier) {
+            payload.insert(QStringLiteral("quality"), tier);
+            const auto body = QJsonDocument(payload).toJson(QJsonDocument::Compact);
+            return cacheManager_->runBlockingHttpRequest(QStringLiteral("POST"), url, {}, headers, body,
+                                                          timeoutMs, abortFlag, false);
+        });
+    }
+    if (!result.ok && !cfg.lxApiUrl.isEmpty()) {
+        const auto headers = lxHttpHeaders(cfg.lxApiKey);
+        tryQualities(QStringLiteral("lx-http"), {}, [&](const QString& tier) {
+            const QUrl url = buildLxRequestUrl(cfg.lxApiUrl, source, track.remoteId, tier, track);
+            return cacheManager_->runBlockingHttpRequest(QStringLiteral("GET"), url, {}, headers, {},
+                                                          timeoutMs, abortFlag, false);
+        });
+    }
+    return result;
+}
+
+ResolvedStreamInfo OnlineMusicService::resolveNeteaseCrossMatch(const ConfigSnapshot& cfg, const TrackInfo& track,
+                                                               const QString& quality,
+                                                               const std::atomic<bool>* abortFlag, int timeoutMs) {
+    const QString title = normalizedMatchText(track.title);
+    const QString artist = normalizedMatchArtist(track.artist);
+    if (cfg.neteaseUrl.isEmpty() || !cacheManager_ || title.isEmpty()) return {};
+    const QUrl search = buildNeteaseUrl(cfg.neteaseUrl, QStringLiteral("/cloudsearch"), {
+        {QStringLiteral("keywords"), (track.title + QLatin1Char(' ') + track.artist).trimmed()},
+        {QStringLiteral("type"), QStringLiteral("1")}, {QStringLiteral("limit"), QStringLiteral("5")}
+    });
+    const auto response = cacheManager_->runBlockingHttpGet(search, cfg.cookie, timeoutMs, abortFlag);
+    if (!response.ok) return {};
+
+    const auto candidates = parseNeteaseSongsJson(response.body);
+    const TrackInfo* best = nullptr;
+    qint64 bestDelta = 0;
+    for (const TrackInfo& candidate : candidates) {
+        if (normalizedMatchText(candidate.title) != title) continue;
+        if (!artist.isEmpty() && normalizedMatchArtist(candidate.artist) != artist) continue;
+        const bool hasDurations = track.durationMs > 0 && candidate.durationMs > 0;
+        const qint64 delta = hasDurations ? qAbs(track.durationMs - candidate.durationMs) : 6001;
+        if (hasDurations && delta > 6000) continue;
+        if (!best || delta < bestDelta) {
+            best = &candidate;
+            bestDelta = delta;
+        }
+    }
+    if (!best || (abortFlag && abortFlag->load(std::memory_order_acquire))) return {};
+    return resolveNeteasePipeline(cfg, *best, quality, abortFlag, timeoutMs);
 }
 
 ResolvedStreamInfo OnlineMusicService::resolveNeteasePipeline(const ConfigSnapshot& cfg,

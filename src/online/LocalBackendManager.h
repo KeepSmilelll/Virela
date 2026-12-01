@@ -1,5 +1,7 @@
 #pragma once
 
+#include "platform/ManagedProcess.h"
+
 #include <QObject>
 #include <QProcess>
 #include <QString>
@@ -52,9 +54,6 @@ private:
                    const QString& nodeExe,
                    const QVector<std::pair<QString, QString>>& extraEnv = {});
     void stopSlot(ServiceSlot& slot);
-    void ensureJobObject();
-    void assignProcessToJob(qint64 pid);
-    void closeJobObject();
 
     AppSettings* settings_ = nullptr;
     bool lifecycleActive_ = false;
@@ -62,9 +61,7 @@ private:
     ServiceSlot netease_;
     ServiceSlot meting_;
     QString lastError_;
-#ifdef _WIN32
-    void* jobHandle_ = nullptr;
-#endif
+    ManagedProcessGroup processGroup_;
 };
 
 } // namespace virela

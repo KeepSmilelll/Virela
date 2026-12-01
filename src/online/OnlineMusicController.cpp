@@ -136,6 +136,7 @@ QVariant OnlineAlbumListModel::data(const QModelIndex& index, int role) const {
     case FallbackCoverUrlRole: return OnlineMusicService::sizedCoverUrl(a.fallbackCoverUrl, 320);
     case YearRole:       return a.year;
     case TrackCountRole: return a.trackCount;
+    case SourceRole:     return a.source;
     default:             return {};
     }
 }
@@ -149,7 +150,8 @@ QHash<int, QByteArray> OnlineAlbumListModel::roleNames() const {
         {CoverUrlRole, "coverUrl"},
         {FallbackCoverUrlRole, "fallbackCoverUrl"},
         {YearRole, "year"},
-        {TrackCountRole, "trackCount"}
+        {TrackCountRole, "trackCount"},
+        {SourceRole, "source"}
     };
 }
 
@@ -175,6 +177,7 @@ QVariant OnlineArtistListModel::data(const QModelIndex& index, int role) const {
     case AlbumCountRole: return a.albumCount;
     case TrackCountRole: return a.trackCount;
     case BriefDescRole:  return a.briefDesc;
+    case SourceRole:     return a.source;
     default:             return {};
     }
 }
@@ -187,7 +190,8 @@ QHash<int, QByteArray> OnlineArtistListModel::roleNames() const {
         {FallbackCoverUrlRole, "fallbackCoverUrl"},
         {AlbumCountRole, "albumCount"},
         {TrackCountRole, "trackCount"},
-        {BriefDescRole, "briefDesc"}
+        {BriefDescRole, "briefDesc"},
+        {SourceRole, "source"}
     };
 }
 
@@ -213,6 +217,7 @@ QVariant OnlinePlaylistListModel::data(const QModelIndex& index, int role) const
     case TrackCountRole:  return p.trackCount;
     case PlayCountRole:   return QVariant::fromValue(p.playCount);
     case DescriptionRole: return p.description;
+    case SourceRole:      return p.source;
     default:              return {};
     }
 }
@@ -225,7 +230,8 @@ QHash<int, QByteArray> OnlinePlaylistListModel::roleNames() const {
         {CoverUrlRole, "coverUrl"},
         {TrackCountRole, "trackCount"},
         {PlayCountRole, "playCount"},
-        {DescriptionRole, "description"}
+        {DescriptionRole, "description"},
+        {SourceRole, "source"}
     };
 }
 
@@ -290,8 +296,10 @@ OnlineMusicController::OnlineMusicController(OnlineMusicService* service,
     }
 
     if (settings_) {
+        searchSource_ = settings_->onlineSearchSource();
         lastDiscoverNeteaseUrl_ = settings_->onlineNeteaseApiUrl().trimmed();
         connect(settings_, &AppSettings::onlineSettingsChanged, this, [this]() {
+            setSearchSource(settings_->onlineSearchSource());
             const QString currentNetease = settings_->onlineNeteaseApiUrl().trimmed();
             if (currentNetease != lastDiscoverNeteaseUrl_) {
                 lastDiscoverNeteaseUrl_ = currentNetease;
@@ -344,9 +352,12 @@ OnlineMusicController::OnlineMusicController(OnlineMusicService* service,
 }
 
 bool OnlineMusicController::isBackendConfigured() const {
+    if (service_ && service_->isQqSearchAvailable()) return true;
     if (!settings_) return false;
     return !settings_->onlineNeteaseApiUrl().trimmed().isEmpty()
-        || !settings_->onlineMetingApiUrl().trimmed().isEmpty();
+        || !settings_->onlineMetingApiUrl().trimmed().isEmpty()
+        || !settings_->onlineLxApiUrl().isEmpty()
+        || !settings_->onlineLxScriptPath().isEmpty();
 }
 
 bool OnlineMusicController::isNeteaseConfigured() const {
@@ -458,6 +469,14 @@ void OnlineMusicController::setSearchType(const QString& t) {
     emit searchStateChanged();
 }
 
+void OnlineMusicController::setSearchSource(const QString& source) {
+    const QString normalized = AppSettings::normalizeOnlineSearchSource(source);
+    if (searchSource_ == normalized) return;
+    searchSource_ = normalized;
+    if (settings_) settings_->setOnlineSearchSource(normalized);
+    emit searchStateChanged();
+}
+
 void OnlineMusicController::setBusy(bool b) {
     if (busy_ == b) return;
     busy_ = b;
@@ -470,7 +489,8 @@ void OnlineMusicController::setError(const QString& err) {
     emit errorChanged();
 }
 
-void OnlineMusicController::search(const QString& query, const QString& type) {
+void OnlineMusicController::search(const QString& query, const QString& type, const QString& source) {
+    if (!source.isEmpty()) setSearchSource(source);
     if (!service_) return;
     const QString q = query.trimmed();
 
@@ -485,74 +505,42 @@ void OnlineMusicController::search(const QString& query, const QString& type) {
     if (!type.isEmpty()) setSearchType(type);
     setError({});
 
+    songsModel_.setTracks({});
+    albumsModel_.setAlbums({});
+    artistsModel_.setArtists({});
+    playlistsModel_.setPlaylists({});
     if (q.isEmpty()) {
-        songsModel_.setTracks({});
-        albumsModel_.setAlbums({});
-        artistsModel_.setArtists({});
-        playlistsModel_.setPlaylists({});
         setBusy(false);
         return;
     }
 
     setBusy(true);
 
+    const auto acceptResult = [guard = QPointer(this), seq](bool ok, const QString& error) {
+        if (!guard || seq != guard->searchSeq_) return false;
+        guard->setBusy(false);
+        if (!guard || seq != guard->searchSeq_) return false;
+        if (!ok) guard->setError(error);
+        return ok;
+    };
     if (searchType_ == QStringLiteral("albums")) {
-        songsModel_.setTracks({});
-        artistsModel_.setArtists({});
-        playlistsModel_.setPlaylists({});
-        albumsModel_.setAlbums({});
-        service_->searchAlbums(q, 40, 0, [this, seq](bool ok, QVector<OnlineAlbumItem> albums, QString err) {
-            if (seq != searchSeq_) return;
-            setBusy(false);
-            if (!ok) {
-                setError(err);
-                return;
-            }
-            albumsModel_.setAlbums(std::move(albums));
-        });
+        service_->searchAlbums(q, 40, 0, [this, acceptResult](bool ok, QVector<OnlineAlbumItem> albums, QString err) {
+            if (acceptResult(ok, err)) albumsModel_.setAlbums(std::move(albums));
+        }, searchSource_);
     } else if (searchType_ == QStringLiteral("artists")) {
-        songsModel_.setTracks({});
-        albumsModel_.setAlbums({});
-        playlistsModel_.setPlaylists({});
-        artistsModel_.setArtists({});
-        service_->searchArtists(q, 40, 0, [this, seq](bool ok, QVector<OnlineArtistItem> artists, QString err) {
-            if (seq != searchSeq_) return;
-            setBusy(false);
-            if (!ok) {
-                setError(err);
-                return;
-            }
-            artistsModel_.setArtists(std::move(artists));
-        });
+        service_->searchArtists(q, 40, 0, [this, acceptResult](bool ok, QVector<OnlineArtistItem> artists, QString err) {
+            if (acceptResult(ok, err)) artistsModel_.setArtists(std::move(artists));
+        }, searchSource_);
     } else if (searchType_ == QStringLiteral("playlists")) {
-        songsModel_.setTracks({});
-        albumsModel_.setAlbums({});
-        artistsModel_.setArtists({});
-        playlistsModel_.setPlaylists({});
-        service_->searchPlaylists(q, 40, 0, [this, seq](bool ok, QVector<OnlinePlaylistItem> playlists, QString err) {
-            if (seq != searchSeq_) return;
-            setBusy(false);
-            if (!ok) {
-                setError(err);
-                return;
-            }
-            playlistsModel_.setPlaylists(std::move(playlists));
-        });
+        service_->searchPlaylists(q, 40, 0, [this, acceptResult](bool ok, QVector<OnlinePlaylistItem> playlists, QString err) {
+            if (acceptResult(ok, err)) playlistsModel_.setPlaylists(std::move(playlists));
+        }, searchSource_);
     } else {
-        albumsModel_.setAlbums({});
-        artistsModel_.setArtists({});
-        playlistsModel_.setPlaylists({});
-        songsModel_.setTracks({});
-        service_->searchSongs(q, 50, 0, [this, seq](bool ok, QVector<TrackInfo> tracks, QString err) {
-            if (seq != searchSeq_) return;
-            setBusy(false);
-            if (!ok) {
-                setError(err);
-                return;
-            }
+        service_->searchSongs(q, 50, 0, [this, acceptResult](bool ok, QVector<TrackInfo> tracks, QString err) {
+            if (!acceptResult(ok, err)) return;
             songsModel_.setTracks(tracks);
             syncModelDownloadStatuses(songsModel_, tracks);
-        });
+        }, searchSource_);
     }
 }
 
@@ -581,11 +569,14 @@ void OnlineMusicController::openAlbum(const QString& albumId,
                                       const QString& title,
                                       const QString& artist,
                                       const QString& coverUrl,
-                                      const QString& fallbackCoverUrl) {
+                                      const QString& fallbackCoverUrl,
+                                      const QString& source) {
     if (!service_) return;
+    ++searchSeq_;
     const quint64 seq = ++detailSeq_;
     inDetail_ = true;
     detailType_ = QStringLiteral("album");
+    detailSource_ = source.isEmpty() ? QStringLiteral("netease") : source;
     detailRemoteId_ = albumId;
     detailTitle_ = title;
     detailSubtitle_ = artist;
@@ -597,8 +588,8 @@ void OnlineMusicController::openAlbum(const QString& albumId,
 
     setBusy(true);
     setError({});
-    service_->fetchAlbumDetail(albumId, [this, seq](OnlineAlbumDetail detail) {
-        if (seq != detailSeq_) return;
+    service_->fetchAlbumDetail(albumId, [this, guard = QPointer(this), seq](OnlineAlbumDetail detail) {
+        if (!guard || seq != detailSeq_) return;
         setBusy(false);
         if (!detail.ok) {
             setError(detail.error);
@@ -615,17 +606,20 @@ void OnlineMusicController::openAlbum(const QString& albumId,
         detailTracksModel_.setTracks(detail.tracks);
         syncModelDownloadStatuses(detailTracksModel_, detail.tracks);
         emit detailChanged();
-    });
+    }, detailSource_);
 }
 
 void OnlineMusicController::openArtist(const QString& artistId,
                                        const QString& name,
                                        const QString& coverUrl,
-                                       const QString& fallbackCoverUrl) {
+                                       const QString& fallbackCoverUrl,
+                                       const QString& source) {
     if (!service_) return;
+    ++searchSeq_;
     const quint64 seq = ++detailSeq_;
     inDetail_ = true;
     detailType_ = QStringLiteral("artist");
+    detailSource_ = source.isEmpty() ? QStringLiteral("netease") : source;
     detailRemoteId_ = artistId;
     detailTitle_ = name;
     detailSubtitle_ = tr("Top Tracks");
@@ -637,8 +631,8 @@ void OnlineMusicController::openArtist(const QString& artistId,
 
     setBusy(true);
     setError({});
-    service_->fetchArtistDetail(artistId, [this, seq](OnlineArtistDetail detail) {
-        if (seq != detailSeq_) return;
+    service_->fetchArtistDetail(artistId, [this, guard = QPointer(this), seq](OnlineArtistDetail detail) {
+        if (!guard || seq != detailSeq_) return;
         setBusy(false);
         if (!detail.ok) {
             setError(detail.error);
@@ -651,7 +645,7 @@ void OnlineMusicController::openArtist(const QString& artistId,
         detailTracksModel_.setTracks(detail.tracks);
         syncModelDownloadStatuses(detailTracksModel_, detail.tracks);
         emit detailChanged();
-    });
+    }, detailSource_);
 }
 
 void OnlineMusicController::openPlaylist(const QString& playlistId,
@@ -1203,16 +1197,70 @@ void OnlineMusicController::testConnections() {
     testingConnection_ = true;
     neteaseTestStatus_ = tr("Testing...");
     metingTestStatus_ = tr("Testing...");
+    lxTestStatus_ = tr("Testing...");
+    neteaseTestOk_ = metingTestOk_ = lxTestOk_ = false;
     emit connectionTestChanged();
 
-    service_->testConnections([this](BackendTestResult netease, BackendTestResult meting) {
-        testingConnection_ = false;
-        neteaseTestOk_ = netease.ok;
-        neteaseTestStatus_ = netease.message;
-        metingTestOk_ = meting.ok;
-        metingTestStatus_ = meting.message;
-        emit connectionTestChanged();
+    const QPointer guard(this);
+    const auto finish = [guard, remaining = std::make_shared<int>(2)] {
+        guard->testingConnection_ = --*remaining > 0;
+        emit guard->connectionTestChanged();
+    };
+    service_->testConnections([guard, finish](BackendTestResult netease, BackendTestResult meting) {
+        if (!guard) return;
+        guard->neteaseTestOk_ = netease.ok;
+        guard->neteaseTestStatus_ = netease.message;
+        guard->metingTestOk_ = meting.ok;
+        guard->metingTestStatus_ = meting.message;
+        finish();
     });
+    service_->testLxSourceConnection([guard, finish](BackendTestResult lx) {
+        if (!guard) return;
+        guard->lxTestOk_ = lx.ok;
+        guard->lxTestStatus_ = lx.message;
+        finish();
+    });
+}
+
+void OnlineMusicController::setLxSourceBridge(LxSourceBridge* bridge) {
+    if (lxBridge_ == bridge) return;
+    if (lxBridge_) disconnect(lxBridge_, nullptr, this, nullptr);
+    lxBridge_ = bridge;
+    if (bridge) {
+        connect(bridge, &LxSourceBridge::statusChanged, this, &OnlineMusicController::lxSourceChanged);
+        connect(bridge, &QObject::destroyed, this, &OnlineMusicController::lxSourceChanged);
+    }
+    emit lxSourceChanged();
+}
+
+bool OnlineMusicController::lxScriptRunning() const {
+    return lxBridge_ && lxBridge_->isRunning();
+}
+
+QString OnlineMusicController::lxScriptName() const {
+    return lxBridge_ ? lxBridge_->scriptName() : QString();
+}
+
+QString OnlineMusicController::lxScriptStatus() const {
+    return lxBridge_ ? lxBridge_->statusText() : QString();
+}
+
+QString OnlineMusicController::lxSupportedSources() const {
+    return lxBridge_ ? lxBridge_->supportedSourcesSummary() : QString();
+}
+
+void OnlineMusicController::setLxScriptPathFromUrl(const QUrl& url) {
+    if (settings_ && url.isLocalFile() && url.toLocalFile().endsWith(QStringLiteral(".js"), Qt::CaseInsensitive)) {
+        settings_->setOnlineLxScriptPath(url.toLocalFile());
+    }
+}
+
+void OnlineMusicController::clearLxScript() {
+    if (settings_) settings_->setOnlineLxScriptPath({});
+}
+
+void OnlineMusicController::reloadLxScript() {
+    if (lxBridge_) lxBridge_->reload();
 }
 
 void OnlineMusicController::refreshCacheStats() {

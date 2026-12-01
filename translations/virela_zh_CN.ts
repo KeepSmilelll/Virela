@@ -45,6 +45,9 @@
 </context>
 <context>
     <name>SearchSuggestionsPopover</name>
+    <message><source>All</source><translation>全部</translation></message>
+    <message><source>Netease</source><translation>网易云</translation></message>
+    <message><source>%1 · Enter</source><translation>%1 · 回车</translation></message>
     <message><source>Open Netease Playlist #%1</source><translation>打开网易云歌单 #%1</translation></message>
     <message><source>Search online for "%1"</source><translation>在线搜索 “%1”</translation></message>
     <message><source>Configure online sources to search streaming music</source><translation>配置在线音源以搜索云端曲库</translation></message>
@@ -279,6 +282,17 @@ Drop audio files anywhere to start listening</source><translation>播放队列�
 </context>
 <context>
     <name>SettingsView</name>
+    <message><source>Third-Party Unblock / LX Source</source><translation>第三方解灰 / LX 音源</translation></message>
+    <message><source>LX / Unblock HTTP API URL</source><translation>LX / 解灰 HTTP API 地址</translation></message>
+    <message><source>X-Request-Key (optional)</source><translation>X-Request-Key（可选）</translation></message>
+    <message><source>Hide request key</source><translation>隐藏请求密钥</translation></message>
+    <message><source>Show request key</source><translation>显示请求密钥</translation></message>
+    <message><source>LX Custom Source Script (.js)</source><translation>LX 自定义源脚本（.js）</translation></message>
+    <message><source>Supported sources (%1)</source><translation>支持的来源（%1）</translation></message>
+    <message><source>Import .js</source><translation>导入 .js</translation></message>
+    <message><source>Reload</source><translation>重新加载</translation></message>
+    <message><source>Use self-hosted or user-configured APIs and scripts you trust.</source><translation>请使用自建或自行配置的 API 和可信脚本。</translation></message>
+    <message><source>LX / Unblock Source First</source><translation>LX / 解灰音源优先</translation></message>
     <message><source>Settings</source><translation>设置</translation></message>
     <message><source>Output Device</source><translation>音频输出设备</translation></message>
     <message><source>Bypass Windows mixer for bit-perfect playback and automatic hardware sample rate switching.</source><translation>绕过 Windows 系统混音器，实现源码直出与硬件原生采样率自动切换。</translation></message>
@@ -311,7 +325,6 @@ Drop audio files anywhere to start listening</source><translation>播放队列�
     <message><source>Meting API URL (Optional Direct URL &amp; Fallback)</source><translation>Meting API 地址（可选，音频直链与兜底）</translation></message>
     <message><source>Testing...</source><translation>测试中…</translation></message>
     <message><source>Test Connection</source><translation>测试连接</translation></message>
-    <message><source>Leave URLs empty to disable online sources. Only connect to self-hosted or user-configured APIs.</source><translation>地址留空则停用在线音源。仅连接自建或用户自行配置的后端服务。</translation></message>
     <message><source>Direct Stream URL Priority</source><translation>直链解析优先级</translation></message>
     <message><source>Netease API First</source><translation>Netease API 优先</translation></message>
     <message><source>Meting API First</source><translation>Meting API 优先</translation></message>
@@ -343,6 +356,10 @@ Drop audio files anywhere to start listening</source><translation>播放队列�
 </context>
 <context>
     <name>OnlineMusicView</name>
+    <message><source>All</source><translation>全部</translation></message>
+    <message><source>Netease</source><translation>网易云</translation></message>
+    <message><source>QQ Music</source><translation>QQ 音乐</translation></message>
+    <message><source>Use the top search bar for direct QQ Music search and playback.</source><translation>可通过顶部搜索框直接搜索并播放 QQ 音乐。</translation></message>
     <message><source>Found %1 matching track(s) in Local Library</source><translation>本地曲库已有 %1 首匹配曲目</translation></message>
     <message><source>View Local</source><translation>查看本地</translation></message>
     <message><source>Start Searching</source><translation>开始搜索</translation></message>
@@ -410,6 +427,18 @@ Drop audio files anywhere to start listening</source><translation>播放队列�
 </context>
 <context>
     <name>virela::OnlineMusicService</name>
+    <message><source>QQ Music search failed.</source><translation>QQ 音乐搜索失败。</translation></message>
+    <message><source>Failed to load QQ Music album.</source><translation>无法加载 QQ 音乐专辑。</translation></message>
+    <message><source>Failed to load QQ Music artist.</source><translation>无法加载 QQ 音乐歌手。</translation></message>
+    <message><source>LX URL lookup canceled</source><translation>已取消查找 LX 播放地址</translation></message>
+    <message><source>LX URL lookup timed out</source><translation>查找 LX 播放地址超时</translation></message>
+    <message><source>LX source returned no playable stream URL</source><translation>LX 音源未返回可播放的地址</translation></message>
+    <message><source>LX script is unavailable</source><translation>LX 脚本不可用</translation></message>
+    <message><source>LX HTTP connected (%1 ms)</source><translation>LX HTTP 已连通（%1 毫秒）</translation></message>
+    <message><source>LX HTTP connection failed (%1)</source><translation>LX HTTP 连接失败（%1）</translation></message>
+    <message><source>Invalid LX HTTP API URL</source><translation>LX HTTP API 地址无效</translation></message>
+    <message><source>No playable stream was found.</source><translation>未找到可播放的音源。</translation></message>
+    <message><source>HTTP %1</source><translation>HTTP %1</translation></message>
     <message><source>Not configured</source><translation>未配置</translation></message>
     <message><source>Connected (%1 ms)</source><translation>已连通 (%1 ms)</translation></message>
     <message><source>Optional (not configured)</source><translation>可选（未配置）</translation></message>
@@ -485,6 +514,8 @@ Drop audio files anywhere to start listening</source><translation>播放队列�
 </context>
 <context>
     <name>AppDialogs</name>
+    <message><source>Select LX Custom Source Script</source><translation>选择 LX 自定义源脚本</translation></message>
+    <message><source>JavaScript Files (*.js)</source><translation>JavaScript 文件 (*.js)</translation></message>
     <message><source>Open Audio Files</source><translation>打开音频文件</translation></message>
     <message><source>Select Music Folder</source><translation>选择音乐目录</translation></message>
     <message><source>Select Online Download Folder</source><translation>选择在线音乐下载目录</translation></message>
@@ -492,5 +523,23 @@ Drop audio files anywhere to start listening</source><translation>播放队列�
     <message><source>Select Meting API Service Folder</source><translation>选择 Meting API 服务目录</translation></message>
     <message><source>Import M3U / M3U8 Playlist</source><translation>导入 M3U / M3U8 歌单</translation></message>
     <message><source>Export M3U8 Playlist</source><translation>导出 M3U8 歌单</translation></message>
+</context>
+<context>
+    <name>virela::LxSourceBridge</name>
+    <message><source>LX script worker did not start in time</source><translation>LX 脚本进程启动超时</translation></message>
+    <message><source>LX script file was not found</source><translation>未找到 LX 脚本文件</translation></message>
+    <message><source>Node.js 18 or later is required to run LX scripts</source><translation>LX 脚本需要 Node.js 18 或更新版本</translation></message>
+    <message><source>Could not extract the LX script runner</source><translation>无法解包 LX 脚本运行器</translation></message>
+    <message><source>LX script worker exited</source><translation>LX 脚本进程已退出</translation></message>
+    <message><source>LX script initialization failed</source><translation>LX 脚本初始化失败</translation></message>
+    <message><source>LX script worker token is missing</source><translation>LX 脚本进程缺少访问令牌</translation></message>
+    <message><source>LX script did not announce initialization</source><translation>LX 脚本未报告初始化状态</translation></message>
+    <message><source>LX script did not register a request handler</source><translation>LX 脚本未注册请求处理程序</translation></message>
+    <message><source>Invalid LX script worker response</source><translation>LX 脚本进程的响应无效</translation></message>
+    <message><source>LX script error (%1)</source><translation>LX 脚本错误（%1）</translation></message>
+    <message><source>LX script ready</source><translation>LX 脚本已就绪</translation></message>
+    <message><source>Starting LX script…</source><translation>正在启动 LX 脚本…</translation></message>
+    <message><source>LX script stopped</source><translation>LX 脚本已停止</translation></message>
+    <message><source>No LX script selected</source><translation>未选择 LX 脚本</translation></message>
 </context>
 </TS>

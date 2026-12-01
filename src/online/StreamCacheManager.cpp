@@ -48,6 +48,24 @@ struct BlockingHttpWait {
     std::atomic<bool> abortRequested{false};
 };
 
+struct BlockingRequest {
+    QString method;
+    QUrl url;
+    QString cookie;
+    QList<std::pair<QByteArray, QByteArray>> headers;
+    QByteArray body;
+    int timeoutMs;
+    bool followRedirects;
+    int redirectCount = 0;
+    bool allowCookies = true;
+};
+
+bool sameHttpOrigin(const QUrl& first, const QUrl& second) {
+    const int defaultPort = first.scheme() == QStringLiteral("https") ? 443 : 80;
+    return first.scheme() == second.scheme() && first.host() == second.host()
+        && first.port(defaultPort) == second.port(defaultPort);
+}
+
 QString normalizeExt(QString ext) {
     ext = ext.trimmed().toLower();
     if (ext.startsWith(QLatin1Char('.'))) ext = ext.mid(1);
@@ -189,12 +207,7 @@ public slots:
         }
     }
 
-    void performBlockingGet(const QUrl& url,
-                            const QString& cookie,
-                            int timeoutMs,
-                            bool followRedirects,
-                            int redirectCount,
-                            const std::shared_ptr<BlockingHttpWait>& waitState) {
+    void performBlockingRequest(BlockingRequest request, const std::shared_ptr<BlockingHttpWait>& waitState) {
         init();
         if (!waitState || waitState->abortRequested.load(std::memory_order_acquire)) {
             if (waitState) {
@@ -206,14 +219,19 @@ public slots:
             return;
         }
 
-        QNetworkRequest req(url);
+        QNetworkRequest req(request.url);
         req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
-        req.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("Virela/2.0"));
-        if (!cookie.isEmpty()) {
-            req.setRawHeader("Cookie", cookie.toUtf8());
+        req.setAttribute(QNetworkRequest::Http2AllowedAttribute, false);
+        if (!request.allowCookies) {
+            req.setAttribute(QNetworkRequest::CookieLoadControlAttribute, QNetworkRequest::Manual);
         }
+        req.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("Virela/2.0"));
+        if (!request.cookie.isEmpty()) {
+            req.setRawHeader("Cookie", request.cookie.toUtf8());
+        }
+        for (const auto& [name, value] : request.headers) req.setRawHeader(name, value);
 
-        QNetworkReply* reply = nam_->get(req);
+        QNetworkReply* reply = request.method == QStringLiteral("POST") ? nam_->post(req, request.body) : nam_->get(req);
         auto* timer = new QTimer(reply);
         timer->setSingleShot(true);
 
@@ -231,20 +249,40 @@ public slots:
             *timedOutFlag = true;
             reply->abort();
         });
-        timer->start(std::max(500, timeoutMs));
+        timer->start(std::max(500, request.timeoutMs));
 
         connect(reply, &QNetworkReply::finished, this,
-                [this, reply, url, cookie, timeoutMs, followRedirects, redirectCount, waitState, timedOutFlag]() {
+                [this, reply, request = std::move(request), waitState, timedOutFlag]() mutable {
             const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
             const QUrl loc = reply->attribute(QNetworkRequest::RedirectionTargetAttribute).toUrl();
-            const QUrl resolvedLoc = loc.isValid() ? url.resolved(loc) : QUrl();
+            const QUrl resolvedLoc = loc.isValid() ? request.url.resolved(loc) : QUrl();
             const QString contentType = reply->header(QNetworkRequest::ContentTypeHeader).toString();
 
-            if (followRedirects && status >= 300 && status < 400 && resolvedLoc.isValid()
-                && redirectCount < kMaxRedirects && !waitState->abortRequested.load(std::memory_order_acquire)) {
+            if (request.followRedirects && status >= 300 && status < 400 && resolvedLoc.isValid()
+                && (resolvedLoc.scheme() == QStringLiteral("http") || resolvedLoc.scheme() == QStringLiteral("https"))
+                && request.redirectCount < kMaxRedirects && !*timedOutFlag
+                && !waitState->abortRequested.load(std::memory_order_acquire)) {
                 reply->deleteLater();
-                const QString nextCookie = (resolvedLoc.host() == url.host()) ? cookie : QString();
-                performBlockingGet(resolvedLoc, nextCookie, timeoutMs, followRedirects, redirectCount + 1, waitState);
+                const bool crossOrigin = !sameHttpOrigin(request.url, resolvedLoc);
+                const bool switchToGet = crossOrigin || status == 303
+                    || ((status == 301 || status == 302) && request.method == QStringLiteral("POST"));
+                if (crossOrigin) {
+                    request.cookie.clear();
+                    request.allowCookies = false;
+                }
+                if (switchToGet) {
+                    request.method = QStringLiteral("GET");
+                    request.body.clear();
+                }
+                request.headers.removeIf([=](const auto& header) {
+                    const QByteArray name = header.first.toLower();
+                    return (crossOrigin && (name == "cookie" || name == "x-request-key"
+                                            || name == "x-virela-token" || name == "authorization"))
+                        || (switchToGet && (name == "content-type" || name == "content-length"));
+                });
+                request.url = resolvedLoc;
+                ++request.redirectCount;
+                performBlockingRequest(std::move(request), waitState);
                 return;
             }
 
@@ -1309,9 +1347,29 @@ BlockingHttpResult StreamCacheManager::runBlockingHttpGet(const QUrl& url,
                                                             int timeoutMs,
                                                             const std::atomic<bool>* abortFlag,
                                                             bool followRedirects) {
+    return runBlockingHttpRequest(QStringLiteral("GET"), url, cookie, {}, {}, timeoutMs, abortFlag, followRedirects);
+}
+
+BlockingHttpResult StreamCacheManager::runBlockingHttpRequest(const QString& method,
+                                                               const QUrl& url,
+                                                               const QString& cookie,
+                                                               const QList<std::pair<QByteArray, QByteArray>>& headers,
+                                                               const QByteArray& body,
+                                                               int timeoutMs,
+                                                               const std::atomic<bool>* abortFlag,
+                                                               bool followRedirects) {
+    const QString verb = method.trimmed().toUpper();
+    BlockingHttpResult err;
+    if (abortFlag && abortFlag->load(std::memory_order_acquire)) {
+        err.aborted = true;
+        return err;
+    }
+    if (verb != QStringLiteral("GET") && verb != QStringLiteral("POST")) {
+        err.errorString = QStringLiteral("Unsupported HTTP method");
+        return err;
+    }
     ensureNetworkThreadStarted();
     if (!worker_ || !netThread_.isRunning()) {
-        BlockingHttpResult err;
         err.errorString = QStringLiteral("Network worker unavailable");
         return err;
     }
@@ -1319,9 +1377,9 @@ BlockingHttpResult StreamCacheManager::runBlockingHttpGet(const QUrl& url,
     auto waitState = std::make_shared<BlockingHttpWait>();
     QMetaObject::invokeMethod(
         worker_,
-        &StreamNetworkWorker::performBlockingGet,
+        &StreamNetworkWorker::performBlockingRequest,
         Qt::QueuedConnection,
-        url, cookie, timeoutMs, followRedirects, 0, waitState);
+        BlockingRequest{verb, url, cookie, headers, body, timeoutMs, followRedirects}, waitState);
 
     std::unique_lock<std::mutex> lock(waitState->mutex);
     while (!waitState->done) {

@@ -40,7 +40,11 @@ class AppSettings : public QObject {
     Q_PROPERTY(QStringList libraryFolders READ libraryFolders WRITE setLibraryFolders NOTIFY libraryFoldersChanged)
 
     Q_PROPERTY(QString onlineNeteaseApiUrl READ onlineNeteaseApiUrl WRITE setOnlineNeteaseApiUrl NOTIFY onlineSettingsChanged)
+    Q_PROPERTY(QString onlineSearchSource READ onlineSearchSource WRITE setOnlineSearchSource NOTIFY onlineSettingsChanged)
     Q_PROPERTY(QString onlineMetingApiUrl READ onlineMetingApiUrl WRITE setOnlineMetingApiUrl NOTIFY onlineSettingsChanged)
+    Q_PROPERTY(QString onlineLxApiUrl READ onlineLxApiUrl WRITE setOnlineLxApiUrl NOTIFY onlineSettingsChanged)
+    Q_PROPERTY(QString onlineLxApiKey READ onlineLxApiKey WRITE setOnlineLxApiKey NOTIFY onlineSettingsChanged)
+    Q_PROPERTY(QString onlineLxScriptPath READ onlineLxScriptPath WRITE setOnlineLxScriptPath NOTIFY onlineSettingsChanged)
     Q_PROPERTY(QString onlineDirectUrlPriority READ onlineDirectUrlPriority WRITE setOnlineDirectUrlPriority NOTIFY onlineSettingsChanged)
     Q_PROPERTY(bool onlineAutoFallback READ onlineAutoFallback WRITE setOnlineAutoFallback NOTIFY onlineSettingsChanged)
     Q_PROPERTY(bool onlineUnblockTrialFallback READ onlineUnblockTrialFallback WRITE setOnlineUnblockTrialFallback NOTIFY onlineSettingsChanged)
@@ -134,9 +138,19 @@ public:
 
     QString onlineNeteaseApiUrl() const { return onlineNeteaseApiUrl_; }
     void setOnlineNeteaseApiUrl(const QString& url);
+    QString onlineSearchSource() const { return onlineSearchSource_; }
+    void setOnlineSearchSource(const QString& source);
+    static QString normalizeOnlineSearchSource(const QString& source);
 
     QString onlineMetingApiUrl() const { return onlineMetingApiUrl_; }
     void setOnlineMetingApiUrl(const QString& url);
+
+    QString onlineLxApiUrl() const { return onlineLxApiUrl_; }
+    void setOnlineLxApiUrl(const QString& url);
+    QString onlineLxApiKey() const { return onlineLxApiKey_; }
+    void setOnlineLxApiKey(const QString& key);
+    QString onlineLxScriptPath() const { return onlineLxScriptPath_; }
+    void setOnlineLxScriptPath(const QString& path);
 
     QString onlineDirectUrlPriority() const { return onlineDirectUrlPriority_; }
     void setOnlineDirectUrlPriority(const QString& priority);
@@ -162,10 +176,10 @@ public:
     bool onlineAutoStartLocalServices() const { return onlineAutoStartLocalServices_; }
     void setOnlineAutoStartLocalServices(bool enabled);
 
-    QString onlineNeteaseServiceDir() const { return onlineNeteaseServiceDir_; }
+    QString onlineNeteaseServiceDir() const;
     void setOnlineNeteaseServiceDir(const QString& dir);
 
-    QString onlineMetingServiceDir() const { return onlineMetingServiceDir_; }
+    QString onlineMetingServiceDir() const;
     void setOnlineMetingServiceDir(const QString& dir);
 
 signals:
@@ -182,6 +196,7 @@ signals:
     void visualizerEnabledChanged();
     void libraryFoldersChanged();
     void onlineSettingsChanged();
+    void onlineLxScriptChanged();
     void onlineLocalServicesChanged();
 
 private:
@@ -213,7 +228,11 @@ private:
     QStringList libraryFolders_;
 
     QString onlineNeteaseApiUrl_;
+    QString onlineSearchSource_ = QStringLiteral("all");
     QString onlineMetingApiUrl_;
+    QString onlineLxApiUrl_;
+    QString onlineLxApiKey_;
+    QString onlineLxScriptPath_;
     QString onlineDirectUrlPriority_ = QStringLiteral("netease");
     bool onlineAutoFallback_ = true;
     bool onlineUnblockTrialFallback_ = true;

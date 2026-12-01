@@ -13,10 +13,6 @@
 #include <QVersionNumber>
 #include <algorithm>
 
-#ifdef Q_OS_WIN
-#include <qt_windows.h>
-#endif
-
 namespace virela {
 
 LocalBackendManager::LocalBackendManager(AppSettings* settings, QObject* parent)
@@ -128,46 +124,6 @@ bool LocalBackendManager::isPortAccepting(const QString& host, quint16 port, int
         && probe.localAddress() == probe.peerAddress();
     probe.disconnectFromHost();
     return !selfConnected;
-}
-
-void LocalBackendManager::ensureJobObject() {
-#ifdef Q_OS_WIN
-    if (jobHandle_) return;
-    HANDLE hJob = CreateJobObjectW(nullptr, nullptr);
-    if (!hJob) return;
-
-    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limitInfo{};
-    limitInfo.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-    if (!SetInformationJobObject(hJob, JobObjectExtendedLimitInformation, &limitInfo, sizeof(limitInfo))) {
-        CloseHandle(hJob);
-        return;
-    }
-    jobHandle_ = hJob;
-#endif
-}
-
-void LocalBackendManager::assignProcessToJob(qint64 pid) {
-#ifdef Q_OS_WIN
-    if (pid <= 0) return;
-    ensureJobObject();
-    if (!jobHandle_) return;
-
-    HANDLE hProc = OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, FALSE, static_cast<DWORD>(pid));
-    if (!hProc) return;
-    AssignProcessToJobObject(static_cast<HANDLE>(jobHandle_), hProc);
-    CloseHandle(hProc);
-#else
-    Q_UNUSED(pid);
-#endif
-}
-
-void LocalBackendManager::closeJobObject() {
-#ifdef Q_OS_WIN
-    if (jobHandle_) {
-        CloseHandle(static_cast<HANDLE>(jobHandle_));
-        jobHandle_ = nullptr;
-    }
-#endif
 }
 
 void LocalBackendManager::startConfiguredServices() {
@@ -290,11 +246,7 @@ void LocalBackendManager::startSlot(ServiceSlot& slot,
     }
     proc->setProcessEnvironment(env);
 
-#ifdef Q_OS_WIN
-    proc->setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments* args) {
-        args->flags |= CREATE_NO_WINDOW;
-    });
-#endif
+    ManagedProcessGroup::configure(*proc);
 
     // Drain stdout continuously so verbose logging never fills OS pipe buffers and stalls Node.
     connect(proc, &QProcess::readyReadStandardOutput, proc, [proc]() {
@@ -323,7 +275,7 @@ void LocalBackendManager::startSlot(ServiceSlot& slot,
     slot.process = proc;
     proc->start(nodeExe, {QStringLiteral("--max-old-space-size=96"), entryScript});
     if (proc->waitForStarted(1000)) {
-        assignProcessToJob(proc->processId());
+        processGroup_.assign(proc->processId());
     } else {
         slot.lastError = proc->errorString();
         lastError_ = slot.lastError;
@@ -337,15 +289,8 @@ void LocalBackendManager::stopSlot(ServiceSlot& slot) {
     slot.process = nullptr;
 
     proc->disconnect(this);
-    if (proc->state() != QProcess::NotRunning) {
-        proc->closeWriteChannel();
-        proc->terminate();
-    }
-
-    if (proc->state() != QProcess::NotRunning && !proc->waitForFinished(1200)) {
-        proc->kill();
-        proc->waitForFinished(1500);
-    }
+    ManagedProcessGroup::requestStop(*proc, true);
+    ManagedProcessGroup::finishStop(*proc, 1200);
     delete proc;
 }
 
@@ -356,10 +301,7 @@ void LocalBackendManager::stopAllServices() {
         slot.externalRunning = false;
         if (slot.process) {
             slot.process->disconnect(this);
-            if (slot.process->state() != QProcess::NotRunning) {
-                slot.process->closeWriteChannel();
-                slot.process->terminate();
-            }
+            ManagedProcessGroup::requestStop(*slot.process, true);
         }
     };
     requestGraceful(netease_);
@@ -372,16 +314,13 @@ void LocalBackendManager::stopAllServices() {
         if (!proc) return;
         slot.process = nullptr;
         const int remain = std::max(50, 1500 - static_cast<int>(timer.elapsed()));
-        if (proc->state() != QProcess::NotRunning && !proc->waitForFinished(remain)) {
-            proc->kill();
-            proc->waitForFinished(1500);
-        }
+        ManagedProcessGroup::finishStop(*proc, remain);
         delete proc;
     };
     waitAndKill(netease_);
     waitAndKill(meting_);
 
-    closeJobObject();
+    processGroup_.close();
     emit statusChanged();
 }
 

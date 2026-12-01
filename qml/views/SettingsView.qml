@@ -16,6 +16,7 @@ Item {
     signal selectDownloadDirRequested()
     signal selectNeteaseServiceDirRequested()
     signal selectMetingServiceDirRequested()
+    signal selectLxScriptRequested()
     signal themeModeChangeRequested(string mode, real wx, real wy)
     property string activeSettingsTab: "online" // "online" | "audio" | "local" | "appearance"
     readonly property int horizontalPadding: width < 680 ? 16 : 22
@@ -93,6 +94,27 @@ Item {
                 implicitHeight: 1
                 color: DesignTokens.hairlineBorder
             }
+        }
+    }
+
+    component LxSettingField: TextField {
+        id: field
+        Layout.fillWidth: true
+        implicitHeight: 36
+        leftPadding: 12
+        rightPadding: 12
+        selectByMouse: true
+        color: DesignTokens.textPrimary
+        placeholderTextColor: DesignTokens.textTertiary
+        selectionColor: DesignTokens.accent
+        selectedTextColor: "#ffffff"
+        font.family: DesignTokens.fontFamily
+        font.pixelSize: 12
+        background: Rectangle {
+            radius: 10
+            color: DesignTokens.surfaceInput
+            border.width: 1
+            border.color: field.activeFocus ? DesignTokens.accent : DesignTokens.borderOuter
         }
     }
 
@@ -582,6 +604,119 @@ Item {
                     }
                 }
 
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 8
+
+                    Text {
+                        text: qsTr("Third-Party Unblock / LX Source")
+                        color: DesignTokens.textPrimary
+                        font.family: DesignTokens.fontFamily
+                        font.pixelSize: 14
+                        font.weight: Font.Bold
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 8
+                        Text {
+                            Layout.fillWidth: true
+                            text: qsTr("LX / Unblock HTTP API URL")
+                            color: DesignTokens.textPrimary
+                            font.family: DesignTokens.fontFamily
+                            font.pixelSize: 13
+                            font.weight: Font.Medium
+                            wrapMode: Text.WordWrap
+                        }
+                        Text {
+                            Layout.maximumWidth: Math.max(120, parent.width * 0.52)
+                            visible: text.length > 0
+                            text: root.onlineCtrl.lxTestStatus
+                            textFormat: Text.PlainText
+                            wrapMode: Text.WordWrap
+                            horizontalAlignment: Text.AlignRight
+                            color: root.onlineCtrl.lxTestOk ? DesignTokens.badgeTeal : DesignTokens.textTertiary
+                            font.family: DesignTokens.fontFamily
+                            font.pixelSize: 11
+                        }
+                    }
+                    LxSettingField {
+                        id: lxUrlInput
+                        Accessible.name: qsTr("LX / Unblock HTTP API URL")
+                        placeholderText: "http://127.0.0.1:9763"
+                        text: root.settingsObj.onlineLxApiUrl
+                        onEditingFinished: root.settingsObj.onlineLxApiUrl = text
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 6
+                        LxSettingField {
+                            id: lxKeyInput
+                            property bool revealed: false
+                            Accessible.name: qsTr("X-Request-Key (optional)")
+                            placeholderText: qsTr("X-Request-Key (optional)")
+                            inputMethodHints: Qt.ImhSensitiveData | Qt.ImhNoPredictiveText | Qt.ImhNoAutoUppercase
+                            text: root.settingsObj.onlineLxApiKey
+                            echoMode: revealed ? TextInput.Normal : TextInput.Password
+                            onEditingFinished: root.settingsObj.onlineLxApiKey = text
+                        }
+                        VirelaButton {
+                            compact: true
+                            iconName: lxKeyInput.revealed ? "eye_off" : "eye"
+                            Accessible.role: Accessible.Button
+                            Accessible.name: lxKeyInput.revealed ? qsTr("Hide request key") : qsTr("Show request key")
+                            Accessible.onPressAction: clicked()
+                            activeFocusOnTab: true
+                            Keys.onSpacePressed: clicked()
+                            Keys.onReturnPressed: clicked()
+                            onClicked: lxKeyInput.revealed = !lxKeyInput.revealed
+                        }
+                    }
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 5
+                        Text {
+                            text: qsTr("LX Custom Source Script (.js)")
+                            color: DesignTokens.textPrimary
+                            font.family: DesignTokens.fontFamily
+                            font.pixelSize: 13
+                            font.weight: Font.Medium
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            text: [root.onlineCtrl.lxScriptName, root.onlineCtrl.lxScriptStatus,
+                                   root.onlineCtrl.lxSupportedSources ? qsTr("Supported sources (%1)").arg(root.onlineCtrl.lxSupportedSources) : ""]
+                                  .filter(value => value.length > 0).join(" · ")
+                            textFormat: Text.PlainText
+                            wrapMode: Text.Wrap
+                            color: root.onlineCtrl.lxSupportedSources.length > 0 ? DesignTokens.badgeTeal : DesignTokens.textTertiary
+                            font.family: DesignTokens.fontFamily
+                            font.pixelSize: 11
+                        }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 6
+                            VirelaButton {
+                                compact: true
+                                iconName: "folder"
+                                text: qsTr("Import .js")
+                                onClicked: root.selectLxScriptRequested()
+                            }
+                            VirelaButton {
+                                compact: true
+                                text: qsTr("Reload")
+                                enabled: root.settingsObj.onlineLxScriptPath.length > 0
+                                onClicked: root.onlineCtrl.reloadLxScript()
+                            }
+                            VirelaButton {
+                                compact: true
+                                text: qsTr("Clear")
+                                enabled: root.settingsObj.onlineLxScriptPath.length > 0
+                                onClicked: root.onlineCtrl.clearLxScript()
+                            }
+                        }
+                    }
+                }
+
                 // Connection Test Row
                 RowLayout {
                     Layout.fillWidth: true
@@ -596,6 +731,8 @@ Item {
                         onClicked: {
                             root.settingsObj.onlineNeteaseApiUrl = neteaseUrlInput.text
                             root.settingsObj.onlineMetingApiUrl = metingUrlInput.text
+                            root.settingsObj.onlineLxApiUrl = lxUrlInput.text
+                            root.settingsObj.onlineLxApiKey = lxKeyInput.text
                             root.onlineCtrl.testConnections()
                         }
                     }
@@ -603,7 +740,7 @@ Item {
                     Text {
                         Layout.fillWidth: true
                         wrapMode: Text.WordWrap
-                        text: qsTr("Leave URLs empty to disable online sources. Only connect to self-hosted or user-configured APIs.")
+                        text: qsTr("Use self-hosted or user-configured APIs and scripts you trust.")
                         color: DesignTokens.textTertiary
                         font.family: DesignTokens.fontFamily
                         font.pixelSize: 11
@@ -745,11 +882,13 @@ Item {
                         font.pixelSize: 13
                     }
                     VirelaComboBox {
-                        Layout.preferredWidth: 186
-                        model: [qsTr("Netease API First"), qsTr("Meting API First")]
-                        currentIndex: root.settingsObj.onlineDirectUrlPriority === "meting" ? 1 : 0
+                        readonly property var priorities: ["netease", "meting", "lx"]
+                        Layout.preferredWidth: 225
+                        Layout.maximumWidth: parent.width * 0.63
+                        model: [qsTr("Netease API First"), qsTr("Meting API First"), qsTr("LX / Unblock Source First")]
+                        currentIndex: priorities.indexOf(root.settingsObj.onlineDirectUrlPriority)
                         onActivated: (idx) => {
-                            root.settingsObj.onlineDirectUrlPriority = idx === 1 ? "meting" : "netease"
+                            root.settingsObj.onlineDirectUrlPriority = priorities[idx]
                         }
                     }
                 }

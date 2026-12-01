@@ -65,8 +65,22 @@ if (-not $SkipTests) {
 $RepoRoot = Resolve-Path (Join-Path $PSScriptRoot "..")
 $BuildDir = Join-Path $RepoRoot "build\$Preset"
 $DistDir = Join-Path $RepoRoot "dist\Virela"
-if (Test-Path $DistDir) {
-    Remove-Item -Recurse -Force $DistDir
+$LocalServiceFolders = @("NeteaseCloudMusicApi", "MetingApi")
+if (Test-Path -LiteralPath $DistDir) {
+    $output = Get-Item -LiteralPath $DistDir -Force
+    if ($output.FullName -ne [IO.Path]::GetFullPath($DistDir) -or
+        ($output.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+        ($output.Parent.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw "Cannot clean a linked packaging directory: $DistDir"
+    }
+    foreach ($entry in Get-ChildItem -LiteralPath $DistDir -Force) {
+        if ($entry.PSIsContainer -and $entry.Name -in $LocalServiceFolders) { continue }
+        if ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            Remove-Item -LiteralPath $entry.FullName -Force
+        } else {
+            Remove-Item -LiteralPath $entry.FullName -Recurse -Force
+        }
+    }
 }
 New-Item -ItemType Directory -Force -Path $DistDir | Out-Null
 
@@ -78,14 +92,21 @@ Copy-Item (Join-Path $FFmpegRoot "bin\swresample*.dll") $DistDir -Force
 
 $WinDeployQt = Join-Path $Qt6Dir "bin\windeployqt.exe"
 Write-Host "==> Running windeployqt..." -ForegroundColor Cyan
-& $WinDeployQt --release --no-translations --no-opengl-sw --no-system-d3d-compiler --compiler-runtime --qmldir (Join-Path $RepoRoot "qml") (Join-Path $DistDir "Virela.exe")
+& $WinDeployQt --release --no-translations --no-opengl-sw --no-system-d3d-compiler --no-compiler-runtime --qmldir (Join-Path $RepoRoot "qml") (Join-Path $DistDir "Virela.exe")
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 # Ensure qt.conf exists for clean self-contained plugin & QML lookup
 Set-Content -Path (Join-Path $DistDir "qt.conf") -Value "[Paths]`nPlugins = .`nQmlImports = qml`n" -Encoding UTF8 -NoNewline
 
-# Remove any unnecessary installer exe if windeployqt placed vc_redist
-Get-ChildItem -Path $DistDir -Filter "vc_redist*.exe" -ErrorAction SilentlyContinue | Remove-Item -Force
+# Ship the x64 MSVC runtime app-locally so a fresh Windows installation can run Virela.
+$CrtDir = $null
+if ($env:VCToolsRedistDir) {
+    $CrtDir = Get-ChildItem -LiteralPath (Join-Path $env:VCToolsRedistDir "x64") -Filter "Microsoft.VC*.CRT" -Directory -ErrorAction SilentlyContinue | Select-Object -First 1
+}
+if (-not $CrtDir) {
+    throw "The x64 MSVC redistributable files were not found. Check VCToolsRedistDir in the Visual Studio developer environment."
+}
+Copy-Item (Join-Path $CrtDir.FullName "*.dll") $DistDir -Force
 
 if (Test-Path (Join-Path $DistDir "Qt6Widgets.dll")) {
     Write-Warning "Qt6Widgets.dll was unexpectedly deployed into $DistDir"
@@ -100,6 +121,9 @@ if ($SyncRelease) {
         Remove-Item -Recurse -Force $ReleaseDir
     }
     New-Item -ItemType Directory -Force -Path $ReleaseDir | Out-Null
-    Copy-Item -Path (Join-Path $DistDir "*") -Destination $ReleaseDir -Recurse -Force
+    foreach ($entry in Get-ChildItem -LiteralPath $DistDir -Force) {
+        if ($entry.PSIsContainer -and $entry.Name -in $LocalServiceFolders) { continue }
+        Copy-Item -LiteralPath $entry.FullName -Destination $ReleaseDir -Recurse -Force
+    }
     Write-Host "==> Release portable package updated at: $ReleaseDir" -ForegroundColor Green
 }

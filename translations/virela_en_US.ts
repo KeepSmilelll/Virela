@@ -22,6 +22,23 @@
 </context>
 <context>
     <name>SettingsView</name>
+    <message><source>Third-Party Unblock / LX Source</source><translation>Third-Party Unblock / LX Source</translation></message>
+    <message><source>LX / Unblock HTTP API URL</source><translation>LX / Unblock HTTP API URL</translation></message>
+    <message><source>X-Request-Key (optional)</source><translation>X-Request-Key (optional)</translation></message>
+    <message><source>Hide request key</source><translation>Hide request key</translation></message>
+    <message><source>Show request key</source><translation>Show request key</translation></message>
+    <message><source>LX Custom Source Script (.js)</source><translation>LX Custom Source Script (.js)</translation></message>
+    <message><source>Supported sources (%1)</source><translation>Supported sources (%1)</translation></message>
+    <message><source>Import .js</source><translation>Import .js</translation></message>
+    <message><source>Reload</source><translation>Reload</translation></message>
+    <message><source>Use self-hosted or user-configured APIs and scripts you trust.</source><translation>Use self-hosted or user-configured APIs and scripts you trust.</translation></message>
+    <message><source>LX / Unblock Source First</source><translation>LX / Unblock Source First</translation></message>
+    <message><source>Clear</source><translation>Clear</translation></message>
+    <message><source>Testing...</source><translation>Testing...</translation></message>
+    <message><source>Test Connection</source><translation>Test Connection</translation></message>
+    <message><source>Direct Stream URL Priority</source><translation>Direct Stream URL Priority</translation></message>
+    <message><source>Netease API First</source><translation>Netease API First</translation></message>
+    <message><source>Meting API First</source><translation>Meting API First</translation></message>
     <message><source>Window Background Style</source><translation>Window Background Style</translation></message>
     <message><source>Ambient Cover Glow</source><translation>Ambient Cover Glow</translation></message>
     <message><source>Solid Minimal</source><translation>Solid Minimal</translation></message>
@@ -98,6 +115,10 @@ Drop audio files anywhere to start listening</translation></message>
 </context>
 <context>
     <name>OnlineMusicView</name>
+    <message><source>All</source><translation>All</translation></message>
+    <message><source>Netease</source><translation>Netease</translation></message>
+    <message><source>QQ Music</source><translation>QQ Music</translation></message>
+    <message><source>Use the top search bar for direct QQ Music search and playback.</source><translation>Use the top search bar for direct QQ Music search and playback.</translation></message>
     <message><source>Download Selected (%1)</source><translation>Download Selected (%1)</translation></message>
     <message><source>Loading curated playlists and new releases...</source><translation>Loading curated playlists and new releases...</translation></message>
     <message><source>Use the top search bar to find songs.</source><translation>Use the top search bar to find songs.</translation></message>
@@ -148,11 +169,27 @@ Drop audio files anywhere to start listening</translation></message>
 </context>
 <context>
     <name>SearchSuggestionsPopover</name>
+    <message><source>All</source><translation>All</translation></message>
+    <message><source>Netease</source><translation>Netease</translation></message>
+    <message><source>%1 · Enter</source><translation>%1 · Enter</translation></message>
     <message><source>Open QQ Music Playlist #%1</source><translation>Open QQ Music Playlist #%1</translation></message>
     <message><source>Open Netease Playlist #%1</source><translation>Open Netease Playlist #%1</translation></message>
 </context>
 <context>
     <name>virela::OnlineMusicService</name>
+    <message><source>QQ Music search failed.</source><translation>QQ Music search failed.</translation></message>
+    <message><source>Failed to load QQ Music album.</source><translation>Failed to load QQ Music album.</translation></message>
+    <message><source>Failed to load QQ Music artist.</source><translation>Failed to load QQ Music artist.</translation></message>
+    <message><source>LX URL lookup canceled</source><translation>LX URL lookup canceled</translation></message>
+    <message><source>LX URL lookup timed out</source><translation>LX URL lookup timed out</translation></message>
+    <message><source>LX source returned no playable stream URL</source><translation>LX source returned no playable stream URL</translation></message>
+    <message><source>LX script is unavailable</source><translation>LX script is unavailable</translation></message>
+    <message><source>LX HTTP connected (%1 ms)</source><translation>LX HTTP connected (%1 ms)</translation></message>
+    <message><source>LX HTTP connection failed (%1)</source><translation>LX HTTP connection failed (%1)</translation></message>
+    <message><source>Invalid LX HTTP API URL</source><translation>Invalid LX HTTP API URL</translation></message>
+    <message><source>No playable stream was found.</source><translation>No playable stream was found.</translation></message>
+    <message><source>HTTP %1</source><translation>HTTP %1</translation></message>
+    <message><source>Optional (not configured)</source><translation>Optional (not configured)</translation></message>
     <message><source>Invalid playlist ID or URL.</source><translation>Invalid playlist ID or URL.</translation></message>
     <message><source>QQ Music playlist not found.</source><translation>QQ Music playlist not found.</translation></message>
     <message><source>No tracks returned for playlist.</source><translation>No tracks returned for playlist.</translation></message>
@@ -161,8 +198,32 @@ Drop audio files anywhere to start listening</translation></message>
 </context>
 <context>
     <name>virela::OnlineMusicController</name>
+    <message><source>Testing...</source><translation>Testing...</translation></message>
     <message><source>Could not recognize a playlist ID or URL.</source><translation>Could not recognize a playlist ID or URL.</translation></message>
     <message><source>No tracks returned for playlist.</source><translation>No tracks returned for playlist.</translation></message>
     <message><source>Unable to load online discovery data.</source><translation>Unable to load online discovery data.</translation></message>
+</context>
+<context>
+    <name>AppDialogs</name>
+    <message><source>Select LX Custom Source Script</source><translation>Select LX Custom Source Script</translation></message>
+    <message><source>JavaScript Files (*.js)</source><translation>JavaScript Files (*.js)</translation></message>
+</context>
+<context>
+    <name>virela::LxSourceBridge</name>
+    <message><source>LX script worker did not start in time</source><translation>LX script worker did not start in time</translation></message>
+    <message><source>LX script file was not found</source><translation>LX script file was not found</translation></message>
+    <message><source>Node.js 18 or later is required to run LX scripts</source><translation>Node.js 18 or later is required to run LX scripts</translation></message>
+    <message><source>Could not extract the LX script runner</source><translation>Could not extract the LX script runner</translation></message>
+    <message><source>LX script worker exited</source><translation>LX script worker exited</translation></message>
+    <message><source>LX script initialization failed</source><translation>LX script initialization failed</translation></message>
+    <message><source>LX script worker token is missing</source><translation>LX script worker token is missing</translation></message>
+    <message><source>LX script did not announce initialization</source><translation>LX script did not announce initialization</translation></message>
+    <message><source>LX script did not register a request handler</source><translation>LX script did not register a request handler</translation></message>
+    <message><source>Invalid LX script worker response</source><translation>Invalid LX script worker response</translation></message>
+    <message><source>LX script error (%1)</source><translation>LX script error (%1)</translation></message>
+    <message><source>LX script ready</source><translation>LX script ready</translation></message>
+    <message><source>Starting LX script…</source><translation>Starting LX script…</translation></message>
+    <message><source>LX script stopped</source><translation>LX script stopped</translation></message>
+    <message><source>No LX script selected</source><translation>No LX script selected</translation></message>
 </context>
 </TS>

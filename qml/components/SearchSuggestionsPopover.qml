@@ -10,6 +10,7 @@ Item {
     property bool open: false
     property string query: ""
     property bool onlineConfigured: false
+    property string searchSource: "all"
     property string playlistLinkId: ""
     property string playlistLinkSource: ""
     property int bottomClearance: DesignTokens.dockClearance
@@ -25,6 +26,8 @@ Item {
     signal filterLocalLibraryRequested(string query)
 
     readonly property string trimmedQuery: query.trim()
+    readonly property string searchSourceLabel: searchSource === "tencent" ? "QQ"
+        : (searchSource === "netease" ? qsTr("Netease") : qsTr("All"))
     readonly property var localTracks: (localResults && localResults.tracks) ? localResults.tracks : []
     readonly property var localAlbums: (localResults && localResults.albums) ? localResults.albums : []
     readonly property var localArtists: (localResults && localResults.artists) ? localResults.artists : []
@@ -155,7 +158,7 @@ Item {
 
                         FormatBadge {
                             compact: true
-                            text: root.onlineConfigured ? "Enter" : qsTr("Setup")
+                            text: root.onlineConfigured ? qsTr("%1 · Enter").arg(root.searchSourceLabel) : qsTr("Setup")
                         }
                     }
 

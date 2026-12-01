@@ -1,6 +1,7 @@
 #pragma once
 
 #include "audio/AudioTypes.h"
+#include "online/LxSourceBridge.h"
 
 #include <QByteArray>
 #include <QObject>
@@ -11,12 +12,14 @@
 #include <functional>
 #include <mutex>
 
+class QJsonObject;
 class QNetworkAccessManager;
 
 namespace virela {
 
 class AppSettings;
 class StreamCacheManager;
+struct BlockingHttpResult;
 
 struct OnlineAlbumItem {
     QString id;
@@ -28,6 +31,7 @@ struct OnlineAlbumItem {
     int trackCount = 0;
     QString description;
     QString fallbackCoverUrl;
+    QString source = QStringLiteral("netease");
 };
 
 struct OnlineArtistItem {
@@ -38,6 +42,7 @@ struct OnlineArtistItem {
     int trackCount = 0;
     QString briefDesc;
     QString fallbackCoverUrl;
+    QString source = QStringLiteral("netease");
 };
 
 struct OnlinePlaylistItem {
@@ -98,7 +103,7 @@ struct OnlineLyricsResult {
 struct ResolvedStreamInfo {
     bool ok = false;
     QString streamUrl;
-    QString backendUsed;     // "netease" | "meting"
+    QString backendUsed;     // "netease", "meting", "tencent", "lx-http" or "lx-script"
     QString qualityResolved; // "standard" | "exhigh" | "lossless" | "hires"
     QString codecHint;
     QString formatBadge;
@@ -131,11 +136,21 @@ public:
     static QString qualityToNeteaseLevel(const QString& quality);
     static int qualityToBitrate(const QString& quality);
     static QString formatBadgeForQuality(const QString& qualityOrLevel, const QString& codecHint = {});
+    static QString mapSourceToLxCode(const QString& source);
+    static QStringList lxQualityFallbackChain(const QString& quality, const QStringList& supportedQualities = {});
+    static QUrl buildLxRequestUrl(const QString& baseOrTemplate, const QString& lxSource, const QString& songId,
+                                  const QString& lxQuality, const TrackInfo& track = {});
+    static ResolvedStreamInfo parseLxUrlResponse(const BlockingHttpResult& res, const QString& requestedLxQuality,
+                                                 const QString& backendLabel);
 
     static QVector<TrackInfo> parseNeteaseSongsJson(const QByteArray& jsonBytes, QString* errorOut = nullptr);
     static QVector<OnlineAlbumItem> parseNeteaseAlbumsJson(const QByteArray& jsonBytes, QString* errorOut = nullptr);
     static QVector<OnlineArtistItem> parseNeteaseArtistsJson(const QByteArray& jsonBytes, QString* errorOut = nullptr);
     static QVector<OnlinePlaylistItem> parseNeteasePlaylistsJson(const QByteArray& jsonBytes, QString* errorOut = nullptr);
+    static QVector<TrackInfo> parseQqSearchSongsJson(const QByteArray& jsonBytes, QString* errorOut = nullptr);
+    static QVector<OnlineAlbumItem> parseQqSearchAlbumsJson(const QByteArray& jsonBytes, QString* errorOut = nullptr);
+    static QVector<OnlineArtistItem> parseQqSearchArtistsJson(const QByteArray& jsonBytes, QString* errorOut = nullptr);
+    static QVector<OnlinePlaylistItem> parseQqSearchPlaylistsJson(const QByteArray& jsonBytes, QString* errorOut = nullptr);
     static QVector<OnlineHotSearchItem> parseNeteaseHotSearchJson(const QByteArray& jsonBytes, QString* errorOut = nullptr);
     static QVector<OnlinePlaylistItem> parseNeteaseRecommendedPlaylistsJson(const QByteArray& jsonBytes, QString* errorOut = nullptr);
     static QVector<TrackInfo> parseNeteaseNewSongsJson(const QByteArray& jsonBytes, QString* errorOut = nullptr);
@@ -144,12 +159,18 @@ public:
     static OnlineAlbumDetail parseNeteaseAlbumDetailJson(const QByteArray& jsonBytes);
     static OnlineArtistDetail parseNeteaseArtistDetailJson(const QByteArray& jsonBytes);
     static OnlineLyricsResult parseNeteaseLyricsJson(const QByteArray& jsonBytes);
+    static OnlineAlbumDetail parseQqAlbumDetailJson(const QByteArray& jsonBytes);
+    static OnlineArtistDetail parseQqArtistDetailJson(const QByteArray& jsonBytes);
+    static OnlineLyricsResult parseQqLyricsJson(const QByteArray& jsonBytes);
     static QVector<TrackInfo> parseMetingTracksJson(const QByteArray& jsonBytes, const QString& fallbackAlbum = {},
                                                     const QString& defaultSource = QStringLiteral("meting"));
     void setQqApiBaseUrlForTesting(const QString& baseUrl);
+    bool isQqSearchAvailable() const { return !qqApiBaseUrl_.isEmpty() || !qqPlaybackBaseUrl_.isEmpty(); }
+    void setLxSourceBridge(LxSourceBridge* bridge);
 
     // Connection diagnostics
     void testConnections(std::function<void(BackendTestResult netease, BackendTestResult meting)> callback);
+    void testLxSourceConnection(std::function<void(BackendTestResult lx)> callback);
 
     // Discovery (read-only public charts / personalized recommendations)
     void fetchHotSearch(int limit,
@@ -161,22 +182,28 @@ public:
 
     // Aggregate search
     void searchSongs(const QString& query, int limit, int offset,
-                     std::function<void(bool ok, QVector<TrackInfo> tracks, QString error)> callback);
+                     std::function<void(bool ok, QVector<TrackInfo> tracks, QString error)> callback,
+                     const QString& source = QStringLiteral("netease"));
     void searchAlbums(const QString& query, int limit, int offset,
-                      std::function<void(bool ok, QVector<OnlineAlbumItem> albums, QString error)> callback);
+                      std::function<void(bool ok, QVector<OnlineAlbumItem> albums, QString error)> callback,
+                      const QString& source = QStringLiteral("netease"));
     void searchArtists(const QString& query, int limit, int offset,
-                       std::function<void(bool ok, QVector<OnlineArtistItem> artists, QString error)> callback);
+                       std::function<void(bool ok, QVector<OnlineArtistItem> artists, QString error)> callback,
+                       const QString& source = QStringLiteral("netease"));
     void searchPlaylists(const QString& query, int limit, int offset,
-                         std::function<void(bool ok, QVector<OnlinePlaylistItem> playlists, QString error)> callback);
+                         std::function<void(bool ok, QVector<OnlinePlaylistItem> playlists, QString error)> callback,
+                         const QString& source = QStringLiteral("netease"));
 
     // Drill-down detail APIs
     void fetchPlaylistDetail(const QString& playlistIdOrUrl,
                              std::function<void(OnlinePlaylistDetail detail)> callback,
                              const QString& sourceHint = {});
     void fetchAlbumDetail(const QString& albumId,
-                          std::function<void(OnlineAlbumDetail detail)> callback);
+                          std::function<void(OnlineAlbumDetail detail)> callback,
+                          const QString& source = QStringLiteral("netease"));
     void fetchArtistDetail(const QString& artistId,
-                           std::function<void(OnlineArtistDetail detail)> callback);
+                           std::function<void(OnlineArtistDetail detail)> callback,
+                           const QString& source = QStringLiteral("netease"));
 
     // Lyrics (/lyric/new yrc + tlyric) & cover image bytes
     void fetchLyrics(const QString& remoteId,
@@ -198,6 +225,11 @@ private:
     struct ConfigSnapshot {
         QString neteaseUrl;
         QString metingUrl;
+        QString lxApiUrl;
+        QString lxApiKey;
+        QString lxScriptPath;
+        QString lxScriptStatus;
+        LxSourceBridge::EndpointSnapshot lxEndpoint;
         QString priority = QStringLiteral("netease");
         bool autoFallback = true;
         bool unblockTrialFallback = true;
@@ -215,6 +247,29 @@ private:
                   bool followRedirects,
                   std::function<void(bool ok, int status, QByteArray body, QUrl redirectUrl, QString err)> callback,
                   const QList<std::pair<QByteArray, QByteArray>>& headers = {});
+
+    void asyncPostJson(const QUrl& url, const QByteArray& jsonBody, int timeoutMs,
+                       std::function<void(bool ok, int status, QByteArray body, QString err)> callback,
+                       const QList<std::pair<QByteArray, QByteArray>>& headers = {});
+    void postQqMusicu(const QJsonObject& request,
+                     std::function<void(bool ok, QByteArray body, QString error)> callback);
+
+    enum class QqSearchType { Songs = 0, Artists = 1, Albums = 2, Playlists = 3 };
+
+    void searchQqArtistsPrimary(const QString& query, int count,
+                                std::function<void(bool, QVector<OnlineArtistItem>, QString)> callback);
+
+    template<typename Item>
+    void searchQqCatalog(const QString& query, int count, int offset, QqSearchType type,
+                         const QString& metingUrl, QVector<Item> (*parse)(const QByteArray&, QString*),
+                         std::function<void(bool, QVector<Item>, QString)> callback);
+
+    template<typename Item>
+    void searchCatalog(const QString& query, int limit, int offset, const QString& source,
+                       QqSearchType qqType, int neteaseType, const QString& neteaseConfigError,
+                       QVector<Item> (*parseQq)(const QByteArray&, QString*),
+                       QVector<Item> (*parseNetease)(const QByteArray&, QString*),
+                       std::function<void(bool, QVector<Item>, QString)> callback);
 
     template<typename Item>
     void fetchDiscoverItems(QList<QUrl> urls, const QString& cookie, int limit,
@@ -235,6 +290,12 @@ private:
                                              const QString& quality,
                                              const std::atomic<bool>* abortFlag,
                                              int timeoutMs);
+    ResolvedStreamInfo resolveViaLxBlocking(const ConfigSnapshot& cfg, const TrackInfo& track,
+                                            const QString& quality, const std::atomic<bool>* abortFlag,
+                                            int timeoutMs);
+    ResolvedStreamInfo resolveNeteaseCrossMatch(const ConfigSnapshot& cfg, const TrackInfo& track,
+                                               const QString& quality, const std::atomic<bool>* abortFlag,
+                                               int timeoutMs);
     ResolvedStreamInfo resolveViaNeteaseBlocking(const ConfigSnapshot& cfg,
                                                  const QString& remoteId,
                                                  const QString& quality,
@@ -264,6 +325,8 @@ private:
 
     mutable std::mutex cfgMutex_;
     ConfigSnapshot cfg_;
+    QMetaObject::Connection lxStatusConnection_;
+    QMetaObject::Connection lxDestroyedConnection_;
 };
 
 } // namespace virela

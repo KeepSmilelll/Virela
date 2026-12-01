@@ -21,6 +21,7 @@ jobs:
       contents: read
     with:
       ref: refs/tags/${{ inputs.tag || github.ref_name }}
+      build-installer: true
 
   publish-release:
     needs: build-windows
@@ -38,7 +39,7 @@ jobs:
           name: Virela-win64-msvc
           path: artifact
 
-      - name: Package Win64 portable zip and checksums
+      - name: Package Win64 portable zip, installer and checksums
         shell: bash
         env:
           TAG_NAME: ${{ inputs.tag || github.ref_name }}
@@ -48,14 +49,17 @@ jobs:
           unzip -q artifact/Virela-win64-msvc.zip -d "$package_dir/Virela-win64"
           test -f "$package_dir/Virela-win64/Virela.exe"
           ZIP_NAME="Virela-${TAG_NAME}-win64-portable.zip"
+          SETUP_NAME="Virela-x64-setup.exe"
           SUM_NAME="Virela-${TAG_NAME}-SHA256SUMS.txt"
           (cd "$package_dir" && zip -qr "$GITHUB_WORKSPACE/$ZIP_NAME" Virela-win64)
-          sha256sum "${ZIP_NAME}" > "${SUM_NAME}"
+          cp "artifact/${SETUP_NAME}" "${SETUP_NAME}"
+          sha256sum "${ZIP_NAME}" "${SETUP_NAME}" > "${SUM_NAME}"
           git for-each-ref --format='%(contents)' "refs/tags/${TAG_NAME}" > release_notes.md || true
           echo "TAG_NAME=${TAG_NAME}" >> "$GITHUB_ENV"
           echo "ZIP_NAME=${ZIP_NAME}" >> "$GITHUB_ENV"
+          echo "SETUP_NAME=${SETUP_NAME}" >> "$GITHUB_ENV"
           echo "SUM_NAME=${SUM_NAME}" >> "$GITHUB_ENV"
-          ls -lh "${ZIP_NAME}" "${SUM_NAME}"
+          ls -lh "${ZIP_NAME}" "${SETUP_NAME}" "${SUM_NAME}"
 
       - name: Create or update GitHub Release
         shell: bash
@@ -64,14 +68,14 @@ jobs:
         run: |
           set -euo pipefail
           if gh release view "${TAG_NAME}" >/dev/null 2>&1; then
-            gh release upload "${TAG_NAME}" "${ZIP_NAME}" "${SUM_NAME}" --clobber
+            gh release upload "${TAG_NAME}" "${ZIP_NAME}" "${SETUP_NAME}" "${SUM_NAME}" --clobber
           else
             if [ -s release_notes.md ]; then
-              gh release create "${TAG_NAME}" "${ZIP_NAME}" "${SUM_NAME}" \
+              gh release create "${TAG_NAME}" "${ZIP_NAME}" "${SETUP_NAME}" "${SUM_NAME}" \
                 --title "Virela ${TAG_NAME}" \
                 --notes-file release_notes.md
             else
-              gh release create "${TAG_NAME}" "${ZIP_NAME}" "${SUM_NAME}" \
+              gh release create "${TAG_NAME}" "${ZIP_NAME}" "${SETUP_NAME}" "${SUM_NAME}" \
                 --title "Virela ${TAG_NAME}" \
                 --generate-notes
             fi

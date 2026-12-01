@@ -176,7 +176,15 @@ public:
     void enforceLruLimit();
     Q_INVOKABLE void clearCache();
 
-    // Thread-safe blocking HTTP GET executed on internal network thread (never blocks UI thread).
+    // Thread-safe blocking requests executed on the internal network thread.
+    BlockingHttpResult runBlockingHttpRequest(const QString& method,
+                                              const QUrl& url,
+                                              const QString& cookie,
+                                              const QList<std::pair<QByteArray, QByteArray>>& headers,
+                                              const QByteArray& body,
+                                              int timeoutMs,
+                                              const std::atomic<bool>* abortFlag = nullptr,
+                                              bool followRedirects = true);
     BlockingHttpResult runBlockingHttpGet(const QUrl& url,
                                             const QString& cookie,
                                             int timeoutMs,

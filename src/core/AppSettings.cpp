@@ -1,5 +1,6 @@
 #include "core/AppSettings.h"
 
+#include <QCoreApplication>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -16,6 +17,36 @@ namespace {
 
 QString validatedBackdropMode(const QString& mode) {
     return mode == QStringLiteral("solid") ? QStringLiteral("solid") : QStringLiteral("ambient");
+}
+
+QString normalizedLxApiUrl(const QString& url) {
+    QString result = url.trimmed();
+    if (!result.contains(QLatin1Char('{'))) {
+        while (result.endsWith(QLatin1Char('/'))) result.chop(1);
+    }
+    return result;
+}
+
+QString validatedOnlinePriority(const QString& priority) {
+    return priority == QStringLiteral("meting") || priority == QStringLiteral("lx")
+        ? priority : QStringLiteral("netease");
+}
+
+QString portableServicePath(const QString& folderName) {
+    return QDir(QCoreApplication::applicationDirPath()).filePath(folderName);
+}
+
+QString resolvedServiceDirectory(const QString& overridePath, const QString& folderName) {
+    if (!overridePath.isEmpty()) return overridePath;
+    const QString path = portableServicePath(folderName);
+    return QFileInfo(path).isDir() ? path : QString();
+}
+
+QString cleanedServiceOverride(const QString& path, const QString& folderName) {
+    const QString trimmed = path.trimmed();
+    if (trimmed.isEmpty()) return {};
+    const auto cleaned = QDir::cleanPath(trimmed);
+    return QDir(cleaned) == QDir(portableServicePath(folderName)) ? QString() : cleaned;
 }
 
 } // namespace
@@ -104,9 +135,14 @@ void AppSettings::load() {
         return u;
     };
     onlineNeteaseApiUrl_ = stripTrailingSlash(obj.value(QStringLiteral("onlineNeteaseApiUrl")).toString());
+    const QString searchSource = normalizeOnlineSearchSource(obj.value(QStringLiteral("onlineSearchSource")).toString());
+    const bool searchSourceChanged = onlineSearchSource_ != searchSource;
+    onlineSearchSource_ = searchSource;
     onlineMetingApiUrl_ = obj.value(QStringLiteral("onlineMetingApiUrl")).toString().trimmed();
-    const QString prio = obj.value(QStringLiteral("onlineDirectUrlPriority")).toString(onlineDirectUrlPriority_);
-    onlineDirectUrlPriority_ = (prio == QStringLiteral("meting")) ? QStringLiteral("meting") : QStringLiteral("netease");
+    onlineLxApiUrl_ = normalizedLxApiUrl(obj.value(QStringLiteral("onlineLxApiUrl")).toString());
+    onlineLxApiKey_ = obj.value(QStringLiteral("onlineLxApiKey")).toString().trimmed();
+    onlineLxScriptPath_ = obj.value(QStringLiteral("onlineLxScriptPath")).toString().trimmed();
+    onlineDirectUrlPriority_ = validatedOnlinePriority(obj.value(QStringLiteral("onlineDirectUrlPriority")).toString());
     onlineAutoFallback_ = true;
     onlineUnblockTrialFallback_ = true;
     const QString qual = obj.value(QStringLiteral("onlineAudioQuality")).toString(onlineAudioQuality_);
@@ -121,10 +157,11 @@ void AppSettings::load() {
         onlineDownloadDir_ = QDir::cleanPath(dlDir);
     }
     onlineAutoStartLocalServices_ = obj.value(QStringLiteral("onlineAutoStartLocalServices")).toBool(onlineAutoStartLocalServices_);
-    const QString netDir = obj.value(QStringLiteral("onlineNeteaseServiceDir")).toString().trimmed();
-    onlineNeteaseServiceDir_ = netDir.isEmpty() ? QString() : QDir::cleanPath(netDir);
-    const QString metDir = obj.value(QStringLiteral("onlineMetingServiceDir")).toString().trimmed();
-    onlineMetingServiceDir_ = metDir.isEmpty() ? QString() : QDir::cleanPath(metDir);
+    onlineNeteaseServiceDir_ = cleanedServiceOverride(obj.value(QStringLiteral("onlineNeteaseServiceDir")).toString(),
+                                                      QStringLiteral("NeteaseCloudMusicApi"));
+    onlineMetingServiceDir_ = cleanedServiceOverride(obj.value(QStringLiteral("onlineMetingServiceDir")).toString(),
+                                                     QStringLiteral("MetingApi"));
+    if (searchSourceChanged) emit onlineSettingsChanged();
 }
 
 void AppSettings::save() const {
@@ -162,7 +199,11 @@ void AppSettings::save() const {
     obj.insert(QStringLiteral("libraryFolders"), folders);
 
     obj.insert(QStringLiteral("onlineNeteaseApiUrl"), onlineNeteaseApiUrl_);
+    obj.insert(QStringLiteral("onlineSearchSource"), onlineSearchSource_);
     obj.insert(QStringLiteral("onlineMetingApiUrl"), onlineMetingApiUrl_);
+    obj.insert(QStringLiteral("onlineLxApiUrl"), onlineLxApiUrl_);
+    obj.insert(QStringLiteral("onlineLxApiKey"), onlineLxApiKey_);
+    obj.insert(QStringLiteral("onlineLxScriptPath"), onlineLxScriptPath_);
     obj.insert(QStringLiteral("onlineDirectUrlPriority"), onlineDirectUrlPriority_);
     obj.insert(QStringLiteral("onlineAutoFallback"), onlineAutoFallback_);
     obj.insert(QStringLiteral("onlineUnblockTrialFallback"), onlineUnblockTrialFallback_);
@@ -382,6 +423,20 @@ void AppSettings::removeLibraryFolder(const QString& folder) {
     }
 }
 
+QString AppSettings::normalizeOnlineSearchSource(const QString& source) {
+    const QString normalized = source.trimmed().toLower();
+    return normalized == QStringLiteral("netease") || normalized == QStringLiteral("tencent")
+        ? normalized : QStringLiteral("all");
+}
+
+void AppSettings::setOnlineSearchSource(const QString& source) {
+    const QString normalized = normalizeOnlineSearchSource(source);
+    if (onlineSearchSource_ == normalized) return;
+    onlineSearchSource_ = normalized;
+    save();
+    emit onlineSettingsChanged();
+}
+
 void AppSettings::setOnlineNeteaseApiUrl(const QString& url) {
     QString normalized = url.trimmed();
     while (normalized.endsWith(QLatin1Char('/'))) {
@@ -401,10 +456,33 @@ void AppSettings::setOnlineMetingApiUrl(const QString& url) {
     emit onlineSettingsChanged();
 }
 
+void AppSettings::setOnlineLxApiUrl(const QString& url) {
+    const QString normalized = normalizedLxApiUrl(url);
+    if (onlineLxApiUrl_ == normalized) return;
+    onlineLxApiUrl_ = normalized;
+    save();
+    emit onlineSettingsChanged();
+}
+
+void AppSettings::setOnlineLxApiKey(const QString& key) {
+    const QString trimmed = key.trimmed();
+    if (onlineLxApiKey_ == trimmed) return;
+    onlineLxApiKey_ = trimmed;
+    save();
+    emit onlineSettingsChanged();
+}
+
+void AppSettings::setOnlineLxScriptPath(const QString& path) {
+    const QString trimmed = path.trimmed();
+    if (onlineLxScriptPath_ == trimmed) return;
+    onlineLxScriptPath_ = trimmed;
+    save();
+    emit onlineLxScriptChanged();
+    emit onlineSettingsChanged();
+}
+
 void AppSettings::setOnlineDirectUrlPriority(const QString& priority) {
-    const QString valid = (priority == QStringLiteral("meting"))
-        ? QStringLiteral("meting")
-        : QStringLiteral("netease");
+    const QString valid = validatedOnlinePriority(priority);
     if (onlineDirectUrlPriority_ == valid) return;
     onlineDirectUrlPriority_ = valid;
     save();
@@ -462,18 +540,24 @@ void AppSettings::setOnlineAutoStartLocalServices(bool enabled) {
     emit onlineLocalServicesChanged();
 }
 
+QString AppSettings::onlineNeteaseServiceDir() const {
+    return resolvedServiceDirectory(onlineNeteaseServiceDir_, QStringLiteral("NeteaseCloudMusicApi"));
+}
+
 void AppSettings::setOnlineNeteaseServiceDir(const QString& dir) {
-    const QString trimmed = dir.trimmed();
-    const QString cleaned = trimmed.isEmpty() ? QString() : QDir::cleanPath(trimmed);
+    const QString cleaned = cleanedServiceOverride(dir, QStringLiteral("NeteaseCloudMusicApi"));
     if (onlineNeteaseServiceDir_ == cleaned) return;
     onlineNeteaseServiceDir_ = cleaned;
     save();
     emit onlineLocalServicesChanged();
 }
 
+QString AppSettings::onlineMetingServiceDir() const {
+    return resolvedServiceDirectory(onlineMetingServiceDir_, QStringLiteral("MetingApi"));
+}
+
 void AppSettings::setOnlineMetingServiceDir(const QString& dir) {
-    const QString trimmed = dir.trimmed();
-    const QString cleaned = trimmed.isEmpty() ? QString() : QDir::cleanPath(trimmed);
+    const QString cleaned = cleanedServiceOverride(dir, QStringLiteral("MetingApi"));
     if (onlineMetingServiceDir_ == cleaned) return;
     onlineMetingServiceDir_ = cleaned;
     save();

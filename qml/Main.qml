@@ -261,7 +261,8 @@ Window {
         }
         if (onlineMusic.backendConfigured) {
             win.openSection("online")
-            const category = appSettings.onlineNeteaseApiUrl.length > 0 ? onlineMusic.searchType : "songs"
+            const category = (onlineMusic.neteaseConfigured || onlineMusic.searchSource !== "netease")
+                ? onlineMusic.searchType : "songs"
             onlineMusic.search(q, category)
             win.quickLocalResults = library.quickSearchLocal(q, 5, 3, 2)
             titleBar.clearSearchFocus()
@@ -1074,6 +1075,7 @@ Window {
                                     function onSelectDownloadDirRequested() { win.openAppDialog("selectDownloadDir") }
                                     function onSelectNeteaseServiceDirRequested() { win.openAppDialog("selectNeteaseServiceDir") }
                                     function onSelectMetingServiceDirRequested() { win.openAppDialog("selectMetingServiceDir") }
+                                    function onSelectLxScriptRequested() { win.openAppDialog("selectLxScript") }
                                 }
                             }
                         }
@@ -1302,6 +1304,7 @@ Window {
                         open: true,
                         query: win.unifiedSearchText,
                         onlineConfigured: onlineMusic.backendConfigured,
+                        searchSource: onlineMusic.searchSource,
                         playlistLinkId: win.detectedPlaylistId,
                         playlistLinkSource: win.detectedPlaylistSource,
                         localResults: win.quickLocalResults,
@@ -1314,6 +1317,7 @@ Window {
             }
             Binding { target: searchPopoverLoader.item; property: "query"; value: win.unifiedSearchText; when: searchPopoverLoader.item !== null }
             Binding { target: searchPopoverLoader.item; property: "onlineConfigured"; value: onlineMusic.backendConfigured; when: searchPopoverLoader.item !== null }
+            Binding { target: searchPopoverLoader.item; property: "searchSource"; value: onlineMusic.searchSource; when: searchPopoverLoader.item !== null }
             Binding { target: searchPopoverLoader.item; property: "playlistLinkId"; value: win.detectedPlaylistId; when: searchPopoverLoader.item !== null }
             Binding { target: searchPopoverLoader.item; property: "playlistLinkSource"; value: win.detectedPlaylistSource; when: searchPopoverLoader.item !== null }
             Binding { target: searchPopoverLoader.item; property: "localResults"; value: win.quickLocalResults; when: searchPopoverLoader.item !== null }

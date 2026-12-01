@@ -120,6 +120,57 @@ Item {
         }
     }
 
+    function sourceBadgeLabel(source) {
+        return source === "tencent" ? "QQ" : qsTr("Netease")
+    }
+
+    component CatalogSourceBadge: FormatBadge {
+        required property string source
+        anchors.top: parent.top
+        anchors.right: parent.right
+        anchors.margins: 7
+        compact: true
+        visible: root.onlineCtrl.searchSource === "all"
+        text: root.sourceBadgeLabel(source)
+        color: DesignTokens.stageSurfaceBg
+    }
+
+    component SearchPill: Rectangle {
+        id: pill
+        required property string label
+        required property bool active
+        property bool grouped: false
+        signal clicked()
+
+        implicitWidth: pillLabel.implicitWidth + (grouped ? 18 : 24)
+        implicitHeight: 30
+        radius: 15
+        color: active ? DesignTokens.surfaceSelected
+            : (pillMouse.containsMouse ? DesignTokens.surfaceHover : (grouped ? "transparent" : DesignTokens.surfaceInput))
+        border.width: active || !grouped ? 1 : 0
+        border.color: active
+            ? Qt.rgba(DesignTokens.accent.r, DesignTokens.accent.g, DesignTokens.accent.b, 0.42)
+            : DesignTokens.hairlineBorder
+
+        Text {
+            id: pillLabel
+            anchors.centerIn: parent
+            text: pill.label
+            color: pill.active ? DesignTokens.accentLight : DesignTokens.textSecondary
+            font.family: DesignTokens.fontFamily
+            font.pixelSize: 12
+            font.weight: pill.active ? Font.DemiBold : Font.Medium
+        }
+
+        MouseArea {
+            id: pillMouse
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onClicked: if (!pill.active) pill.clicked()
+        }
+    }
+
     component TrackListDelegate: Rectangle {
         id: tRow
         required property int index
@@ -130,6 +181,7 @@ Item {
         required property string formatBadge
         required property string coverUrl
         required property string remoteId
+        required property string source
         required property string trackKey
         required property string downloadStatus
         property bool detailMode: false
@@ -305,6 +357,13 @@ Item {
                         color: tRow.downloadStatus === "done" ? DesignTokens.badgeTeal : DesignTokens.textTertiary
                     }
 
+                    FormatBadge {
+                        compact: true
+                        visible: !tRow.detailMode
+                            && (root.onlineCtrl.searchSource === "all" || tRow.source === "tencent")
+                        text: root.sourceBadgeLabel(tRow.source)
+                    }
+
                     Text {
                         Layout.fillWidth: true
                         text: tRow.album.length > 0 ? (tRow.artist + " · " + tRow.album) : tRow.artist
@@ -429,53 +488,68 @@ Item {
 
         }
 
-        // Segmented Category Tabs (Songs / Albums / Artists / Playlists) shown in Search mode
-        RowLayout {
+        // Search category and source controls
+        Item {
+            id: searchControls
             Layout.fillWidth: true
-            spacing: 8
-            visible: root.neteaseConfigured && root.isSearchView
+            visible: root.isSearchView
+            readonly property int gap: 8
+            readonly property bool stacked: width < categoryTabs.implicitWidth + sourceSwitcher.implicitWidth + gap
+            implicitHeight: stacked ? categoryTabs.implicitHeight + gap + sourceSwitcher.implicitHeight
+                : Math.max(categoryTabs.implicitHeight, sourceSwitcher.implicitHeight)
 
-            Repeater {
-                model: [
-                    { key: "songs",     label: qsTr("Songs") },
-                    { key: "albums",    label: qsTr("Albums") },
-                    { key: "artists",   label: qsTr("Artists") },
-                    { key: "playlists", label: qsTr("Playlists") }
-                ]
-                delegate: Rectangle {
-                    id: tabChip
-                    required property var modelData
-                    readonly property bool active: root.onlineCtrl.searchType === modelData.key
-                    implicitWidth: chipLbl.implicitWidth + 24
-                    implicitHeight: 30
-                    radius: 15
-                    color: active ? DesignTokens.surfaceSelected : (chipMa.containsMouse ? DesignTokens.surfaceHover : DesignTokens.surfaceInput)
-                    border.width: 1
-                    border.color: active
-                        ? Qt.rgba(DesignTokens.accent.r, DesignTokens.accent.g, DesignTokens.accent.b, 0.42)
-                        : DesignTokens.hairlineBorder
-
-                    Text {
-                        id: chipLbl
-                        anchors.centerIn: parent
-                        text: tabChip.modelData.label
-                        color: tabChip.active ? DesignTokens.accentLight : DesignTokens.textSecondary
-                        font.family: DesignTokens.fontFamily
-                        font.pixelSize: 12
-                        font.weight: tabChip.active ? Font.DemiBold : Font.Medium
-                    }
-
-                    MouseArea {
-                        id: chipMa
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: if (!tabChip.active) root.onlineCtrl.search(root.onlineCtrl.searchQuery, tabChip.modelData.key)
+            Row {
+                id: categoryTabs
+                spacing: searchControls.gap
+                Repeater {
+                    model: [
+                        { key: "songs",     label: qsTr("Songs") },
+                        { key: "albums",    label: qsTr("Albums") },
+                        { key: "artists",   label: qsTr("Artists") },
+                        { key: "playlists", label: qsTr("Playlists") }
+                    ]
+                    delegate: SearchPill {
+                        required property var modelData
+                        label: modelData.label
+                        active: root.onlineCtrl.searchType === modelData.key
+                        onClicked: root.onlineCtrl.search(root.onlineCtrl.searchQuery, modelData.key)
                     }
                 }
             }
 
-            Item { Layout.fillWidth: true }
+            Rectangle {
+                id: sourceSwitcher
+                anchors.top: parent.top
+                anchors.right: parent.right
+                anchors.topMargin: searchControls.stacked ? categoryTabs.implicitHeight + searchControls.gap : 0
+                implicitWidth: sourceTabs.implicitWidth
+                implicitHeight: 30
+                radius: 15
+                color: DesignTokens.surfaceInput
+                border.width: 1
+                border.color: DesignTokens.hairlineBorder
+
+                Row {
+                    id: sourceTabs
+                    // Use the implicit sizes of the pills for the switcher's width.
+                    anchors.top: parent.top
+                    anchors.left: parent.left
+                    Repeater {
+                        model: [
+                            { key: "all",     label: qsTr("All") },
+                            { key: "netease", label: qsTr("Netease") },
+                            { key: "tencent", label: qsTr("QQ Music") }
+                        ]
+                        delegate: SearchPill {
+                            required property var modelData
+                            grouped: true
+                            label: modelData.label
+                            active: root.onlineCtrl.searchSource === modelData.key
+                            onClicked: root.onlineCtrl.search(root.onlineCtrl.searchQuery, root.onlineCtrl.searchType, modelData.key)
+                        }
+                    }
+                }
+            }
         }
 
         // Error Banner
@@ -570,8 +644,7 @@ Item {
                     // Subtle Online Source / Fallback Status Strip (non-blocking)
                     Rectangle {
                         Layout.fillWidth: true
-                        visible: (!root.onlineCtrl.backendConfigured && root.hasLocalDiscoverContent)
-                            || (root.onlineCtrl.backendConfigured && !root.neteaseConfigured)
+                        visible: !root.neteaseConfigured
                             || (root.neteaseConfigured && root.onlineCtrl.discoverError.length > 0 && !root.hasDiscoverOnlineContent)
                         implicitHeight: Math.max(46, statusRow.implicitHeight + 16)
                         radius: DesignTokens.radiusMd
@@ -597,11 +670,9 @@ Item {
                             Text {
                                 Layout.fillWidth: true
                                 wrapMode: Text.WordWrap
-                                text: !root.onlineCtrl.backendConfigured
-                                    ? qsTr("Online discovery is not configured yet. Showing your local music highlights below.")
-                                    : (!root.neteaseConfigured
-                                        ? qsTr("Meting source active. Use the top search bar to find tracks, or configure Netease API for personalized discovery.")
-                                        : qsTr("Online discovery is temporarily unreachable (%1). Showing local music highlights.").arg(root.onlineCtrl.discoverError))
+                                text: !root.neteaseConfigured
+                                    ? qsTr("Use the top search bar for direct QQ Music search and playback.")
+                                    : qsTr("Online discovery is temporarily unreachable (%1). Showing local music highlights.").arg(root.onlineCtrl.discoverError)
                                 color: DesignTokens.textSecondary
                                 font.family: DesignTokens.fontFamily
                                 font.pixelSize: 12
@@ -672,7 +743,7 @@ Item {
                                 wrapMode: Text.WordWrap
                                 text: !root.onlineCtrl.backendConfigured
                                     ? qsTr("Connect a Netease or Meting music source to unlock trending charts and streaming playback, or add a local music folder.")
-                                    : qsTr("Use the top search bar to look up songs, albums, and artists, or open a Netease playlist link directly.")
+                                    : qsTr("Use the top search bar to find songs, albums, artists, or playlists.")
                                 color: DesignTokens.textSecondary
                                 font.family: DesignTokens.fontFamily
                                 font.pixelSize: 13
@@ -1462,6 +1533,7 @@ Item {
 
                 delegate: Item {
                     id: alCard
+                    required property string source
                     required property string albumId
                     required property string name
                     required property string artist
@@ -1530,13 +1602,15 @@ Item {
                             }
                         }
 
+                        CatalogSourceBadge { source: alCard.source }
+
                         MouseArea {
                             id: alMa
                             anchors.fill: parent
                             hoverEnabled: true
                             cursorShape: Qt.PointingHandCursor
                             onClicked: root.onlineCtrl.openAlbum(
-                                alCard.albumId, alCard.name, alCard.artist, alCard.coverUrl, alCard.fallbackCoverUrl)
+                                alCard.albumId, alCard.name, alCard.artist, alCard.coverUrl, alCard.fallbackCoverUrl, alCard.source)
                         }
                     }
                 }
@@ -1558,6 +1632,7 @@ Item {
 
                 delegate: Item {
                     id: arCard
+                    required property string source
                     required property string artistId
                     required property string name
                     required property string coverUrl
@@ -1623,13 +1698,15 @@ Item {
                             }
                         }
 
+                        CatalogSourceBadge { source: arCard.source }
+
                         MouseArea {
                             id: arMa
                             anchors.fill: parent
                             hoverEnabled: true
                             cursorShape: Qt.PointingHandCursor
                             onClicked: root.onlineCtrl.openArtist(
-                                arCard.artistId, arCard.name, arCard.coverUrl, arCard.fallbackCoverUrl)
+                                arCard.artistId, arCard.name, arCard.coverUrl, arCard.fallbackCoverUrl, arCard.source)
                         }
                     }
                 }
@@ -1651,6 +1728,7 @@ Item {
 
                 delegate: Item {
                     id: plCard
+                    required property string source
                     required property string playlistId
                     required property string name
                     required property string creator
@@ -1731,13 +1809,15 @@ Item {
                             }
                         }
 
+                        CatalogSourceBadge { source: plCard.source }
+
                         MouseArea {
                             id: plMa
                             anchors.fill: parent
                             hoverEnabled: true
                             cursorShape: Qt.PointingHandCursor
                             onClicked: root.onlineCtrl.openPlaylist(
-                                plCard.playlistId, plCard.name, plCard.creator, plCard.coverUrl, plCard.description)
+                                plCard.playlistId, plCard.name, plCard.creator, plCard.coverUrl, plCard.description, plCard.source)
                         }
                     }
                 }
@@ -1799,9 +1879,7 @@ Item {
                             ? qsTr("Connect a Netease or Meting music source to search streaming tracks, or browse your local lossless library directly.")
                             : (root.onlineCtrl.searchQuery.length > 0
                                 ? qsTr("Try a different keyword or category.")
-                                : (root.neteaseConfigured
-                                    ? qsTr("Search songs, albums, artists, or playlists above, or paste a Netease playlist link directly.")
-                                    : qsTr("Use the top search bar to find songs.")))
+                                : qsTr("Use the top search bar to find songs, albums, artists, or playlists."))
                         color: DesignTokens.textSecondary
                         font.family: DesignTokens.fontFamily
                         font.pixelSize: 13
@@ -1916,6 +1994,12 @@ Item {
                     ColumnLayout {
                         Layout.fillWidth: true
                         spacing: 5
+
+                        FormatBadge {
+                            compact: true
+                            visible: root.onlineCtrl.detailSource === "tencent"
+                            text: qsTr("QQ Music")
+                        }
 
                         Text {
                             Layout.fillWidth: true

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.28)
-project(Virela VERSION 1.0.3 LANGUAGES C CXX)
+project(Virela VERSION 1.0.4 LANGUAGES C CXX)
 
 if(APPLE)
     enable_language(OBJCXX)
@@ -135,10 +135,14 @@ set(VIRELA_CORE_SOURCES
     src/ui/IconImageProvider.cpp
     src/platform/PlatformBridge.h
     src/platform/PlatformBridge.cpp
+    src/platform/ManagedProcess.h
+    src/platform/ManagedProcess.cpp
     src/online/AudioMetadataWriter.h
     src/online/AudioMetadataWriter.cpp
     src/online/LocalBackendManager.h
     src/online/LocalBackendManager.cpp
+    src/online/LxSourceBridge.h
+    src/online/LxSourceBridge.cpp
     src/online/StreamCacheManager.h
     src/online/StreamCacheManager.cpp
     src/online/OnlineMusicService.h
@@ -173,6 +177,7 @@ elseif(UNIX AND Qt6DBus_FOUND)
 endif()
 
 add_library(virela_core STATIC ${VIRELA_CORE_SOURCES})
+qt_add_resources(virela_core "virela_lx_runner" PREFIX "/" FILES resources/lx_source_runner.mjs)
 target_include_directories(virela_core PUBLIC src)
 target_link_libraries(virela_core PUBLIC
     Qt6::Core

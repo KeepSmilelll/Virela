@@ -2904,7 +2904,7 @@ ResolvedStreamInfo OnlineMusicService::resolveViaLxBlocking(const ConfigSnapshot
         QJsonObject payload{
             {QStringLiteral("source"), source}, {QStringLiteral("songId"), track.remoteId},
             {QStringLiteral("title"), track.title}, {QStringLiteral("artist"), track.artist},
-            {QStringLiteral("album"), track.album}, {QStringLiteral("durationMs"), track.durationMs}
+            {QStringLiteral("album"), track.album}, {QStringLiteral("durationMs"), static_cast<qint64>(track.durationMs)}
         };
         tryQualities(QStringLiteral("lx-script"), endpoint.sourceQualities.value(source), [&](const QString& tier) {
             payload.insert(QStringLiteral("quality"), tier);
